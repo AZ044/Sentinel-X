@@ -5,6 +5,8 @@ const path = require('path')
 const db = require('./database/db')
 const seed = require('./database/seed')
 const { isAuthenticated } = require('./middleware/auth')
+const logger = require('./middleware/logger')
+const { metricsMiddleware, metricsEndpoint } = require('./metrics')
 
 const authRouter = require('./routes/auth')
 const ticketsRouter = require('./routes/tickets')
@@ -23,6 +25,12 @@ seed()
 app.set('view engine', 'ejs')
 app.set('views', path.join(__dirname, 'views'))
 
+// Prometheus HTTP Metrics Middleware (placed early to measure full latency)
+app.use(metricsMiddleware)
+
+// Prometheus Metrics Endpoint (unauthenticated for Prometheus scraper)
+app.get('/metrics', metricsEndpoint)
+
 app.use(express.urlencoded({ extended: false }))
 app.use(express.static(path.join(__dirname, 'public')))
 
@@ -31,6 +39,9 @@ app.use(session({
   resave: false,
   saveUninitialized: false
 }))
+
+// Structured JSON Logging Middleware (placed AFTER session, BEFORE routers)
+app.use(logger)
 
 app.get('/', (req, res) => res.redirect('/login'))
 
@@ -60,8 +71,13 @@ app.get('/dashboard', isAuthenticated, (req, res) => {
   res.render('dashboard', { user, stats: { total, open, inProgress, urgent }, recent })
 })
 
-// Global error handler -- instrument this to capture 500 events
+// Global error handler -- instrumented to capture 500 events
 app.use((err, req, res, next) => {
+  if (req.logContext) {
+    req.logContext.error = err.message
+    req.logContext.stack = err.stack
+  }
+  console.error('Internal server error:', err)
   res.status(500).send('Internal server error')
 })
 

@@ -60,6 +60,16 @@ router.post('/search', isAuthenticated, (req, res) => {
 router.get('/:id/export', isAuthenticated, (req, res) => {
   const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(req.params.id)
   if (!ticket) return res.status(404).send('Not found')
+
+  if (req.logContext) {
+    req.logContext.ticket_id = ticket.id
+    req.logContext.resource_owner = ticket.created_by
+    if (Number(ticket.created_by) !== Number(req.session.userId)) {
+      req.logContext.idor_detected = true
+      req.logContext.threat_detected = 'idor'
+    }
+  }
+
   const comments = db.prepare(
     'SELECT * FROM comments WHERE ticket_id = ? ORDER BY created_at ASC'
   ).all(req.params.id)
@@ -78,6 +88,9 @@ router.get('/:id/export', isAuthenticated, (req, res) => {
 })
 
 router.get('/:id', isAuthenticated, (req, res) => {
+  if (req.logContext) {
+    req.logContext.ticket_id = req.params.id
+  }
   const ticket = db.prepare(`
     SELECT t.*, u.username as creator_name, a.username as assignee_name
     FROM tickets t
@@ -104,6 +117,9 @@ router.get('/:id', isAuthenticated, (req, res) => {
 })
 
 router.post('/:id/comment', isAuthenticated, (req, res) => {
+  if (req.logContext) {
+    req.logContext.ticket_id = req.params.id
+  }
   const { content } = req.body
   const now = new Date().toISOString()
   db.prepare(

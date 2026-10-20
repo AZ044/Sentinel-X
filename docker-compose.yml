@@ -1,0 +1,45 @@
+services:
+  supportdesk:
+    build: ./supportdesk
+    container_name: supportdesk
+    ports:
+      - "3000:3000"
+    environment:
+      - SESSION_SECRET=dev-secret-change-in-prod
+      - PORT=3000
+      - LOG_FILE_PATH=/app/logs/app.log
+      - LOG_METRICS_ENDPOINT=false
+      - NODE_ENV=production
+    volumes:
+      - ./supportdesk/logs:/app/logs
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/metrics', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    networks:
+      - sentinelx-net
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    depends_on:
+      supportdesk:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - sentinelx-net
+
+networks:
+  sentinelx-net:
+    driver: bridge
+

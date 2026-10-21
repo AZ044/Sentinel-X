@@ -4,3 +4,6 @@ node_modules/
 **/node_modules/
 supportdesk/logs/*.log
 *.log
+
+# Certificats Wazuh (générés localement, contiennent des clés privées)
+wazuh/config/wazuh_indexer_ssl_certs/

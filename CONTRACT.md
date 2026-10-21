@@ -1,7 +1,7 @@
 # CONTRACT.md
 
-- Version : 0.1
-- Date : 2026-10-20
+- Version : 1.0
+- Date : 2026-10-21
 - Auteurs : Hugo
 - Statut : à valider 
 
@@ -22,7 +22,7 @@ L'application écrit **une ligne JSON par événement HTTP**, au schéma **plat*
 | `source_ip` | string | oui | IP du client selon `req.ip` (suit `X-Forwarded-For`, donc falsifiable, voir 1.4) | `172.18.0.1` |
 | `remote_addr` | string | oui | IP réelle de la connexion TCP (`req.socket.remoteAddress`), non falsifiable | `172.18.0.1` |
 | `method` | string | oui | Méthode HTTP | `POST` |
-| `endpoint` | string | oui | Chemin demandé, **sans** query string | `/tickets/search` |
+| `endpoint` | string | oui | Chemin demandé, **sans** query string, tel que reçu (non décodé) | `/tickets/search` |
 | `status_code` | int | oui | Code HTTP de la réponse | `302` |
 | `duration_ms` | number | oui | Durée de traitement en millisecondes | `12.4` |
 | `message` | string | oui | Texte lisible court décrivant l'événement | `login failed` |
@@ -32,15 +32,21 @@ L'application écrit **une ligne JSON par événement HTTP**, au schéma **plat*
 | `resource_id` | int | non | ID de la ressource ciblée (ticket) | `3` |
 | `resource_owner` | int | non | ID de l'utilisateur propriétaire de la ressource | `3` |
 | `is_owner` | boolean | non | `true` si `user_id` = `resource_owner`. Présent uniquement quand `resource_owner` est connu (voir 1.4) | `false` |
-| `user_agent` | string | non | En-tête `User-Agent` (permet de repérer les outils d'attaque) | `sqlmap/1.8` |
-| `query` | string | non | Query string brute, tronquée à 1024 caractères | `status=open'--` |
-| `body` | string | non | Corps du formulaire sérialisé en JSON, **mots de passe masqués**, tronqué à 1024 caractères | `{"search":"' OR 1=1--"}` |
+| `user_agent` | string | non | En-tête `User-Agent`, brut, tronqué à 256 caractères (permet de repérer les outils d'attaque) | `sqlmap/1.8` |
+| `x_forwarded_for` | string | non | En-tête `X-Forwarded-For`, brut, tronqué à 256 caractères. Montre ce que `source_ip` a interprété (voir 1.4) | `203.0.113.42, 10.0.0.9` |
+| `referer` | string | non | En-tête `Referer`, brut, tronqué à 256 caractères | `http://localhost:3000/tickets` |
+| `content_type` | string | non | En-tête `Content-Type` de la requête, brut, tronqué à 256 caractères. Permet de savoir comment `body` a été interprété | `application/x-www-form-urlencoded` |
+| `host` | string | non | En-tête `Host`, brut, tronqué à 256 caractères | `localhost:3000` |
+| `query` | string | non | Query string brute (encodée, non décodée), tronquée à 1024 caractères | `status=open'--` |
+| `body` | string | non | Corps de la requête sérialisé en JSON, **secrets masqués** (voir 1.4), tronqué à 1024 caractères | `{"search":"' OR 1=1--"}` |
+| `input_truncated` | boolean | non | `true` si au moins un champ d'entrée (`query`, `body`, en-têtes) a été tronqué. **Absent** sinon (jamais `false`) | `true` |
 
 Règles générales :
 
 - Un champ non applicable est **omis** (jamais `null` ni chaîne vide).
 - Les noms sont en `snake_case`.
 - Ajouter un champ est compatible (version mineure). Renommer ou supprimer un champ change la version majeure du contrat.
+- Chaque ligne est produite par `JSON.stringify` d'un objet. Un retour à la ligne, un guillemet ou tout autre caractère de contrôle saisi par un utilisateur est donc échappé et **ne peut pas forger une fausse ligne de log** (voir 1.4).
 
 ### 1.2 Valeurs de `event_type`
 
@@ -74,47 +80,123 @@ Un événement a **un seul** `event_type`. Si plusieurs s'appliquent, on garde l
 ### 1.4 Décisions à valider
 
 - **Échec de login** : le serveur répond 302 dans les deux cas (succès et échec). Seul `event_type` distingue les deux, jamais `status_code`. La route `/login` signale le résultat (par exemple `res.locals.event_type = 'auth_failure'`), car le middleware seul ne le sait pas.
-- **Mots de passe** : le champ `password` du `body` est remplacé par `"***"` avant écriture. Aucun mot de passe n'apparaît dans les logs.
-- **`source_ip` et `remote_addr`** : l'application a `trust proxy` activé, donc `req.ip` suit `X-Forwarded-For` et un attaquant peut le falsifier. On logue les deux. Dans Docker, `remote_addr` est souvent l'IP de la passerelle du bridge (ex. `172.18.0.1`) quand le client est sur l'hôte.
+- **Secrets masqués** : dans `body`, la valeur de toute clé dont le nom est `password`, `new_password`, `current_password`, `confirm_password`, `token`, `csrf` ou `_csrf` (comparaison insensible à la casse) est remplacée par `"***"` avant écriture. Aucun mot de passe n'apparaît dans les logs. Les en-têtes `Cookie` et `Authorization` ne sont **jamais** journalisés (voir 1.6).
+- **`source_ip` et `remote_addr`** : l'application a `trust proxy` activé, donc `req.ip` suit `X-Forwarded-For` et un attaquant peut le falsifier. On logue les deux, plus l'en-tête brut dans `x_forwarded_for`. Dans Docker, `remote_addr` est souvent l'IP de la passerelle du bridge (ex. `172.18.0.1`) quand le client est sur l'hôte.
 - **`resource_owner` et `is_owner`** : le middleware ne connaît pas le propriétaire d'un ticket. La route le dépose dans `res.locals` (ex. `res.locals.resource_owner = ticket.created_by`) et le middleware le lit à la fin de la requête (`res.on('finish')`). Il calcule alors `is_owner`. Ce booléen existe parce qu'une règle Wazuh **ne sait pas comparer deux champs entre eux** : sans lui, l'IDOR serait indétectable sur un événement isolé. Le log ne dit pas « attaque », il dit seulement un fait (le demandeur n'est pas le propriétaire). Les administrateurs ont le droit d'exporter n'importe quel ticket : c'est la règle de détection qui les exclut (`user_role`), pas le log.
+- **Encodage des entrées** : `query` et `endpoint` sont journalisés **bruts**, tels que reçus. Aucun champ décodé n'est ajouté (décision : un seul champ par entrée, pour ne pas dupliquer les payloads). Les règles doivent donc reconnaître les formes encodées : `..` peut arriver en `%2e%2e`, en `%2E%2E` ou en double encodage `%252e%252e`, une apostrophe en `%27`, un espace en `%20` ou `+`. Les règles de la section 7.4 sont écrites pour matcher ces variantes. `body` est, lui, déjà décodé par le parseur de formulaire d'Express.
+- **Troncature** : `query` et `body` sont tronqués à 1024 caractères, les en-têtes à 256. Un attaquant pourrait ajouter du remplissage pour repousser son payload hors de la zone journalisée. Dès qu'un champ est tronqué, `input_truncated` vaut `true` : l'événement reste visible et une règle peut s'en servir (voir 7.4, règle 100530).
+- **Corps non formulaire** : l'application n'accepte que les formulaires (`application/x-www-form-urlencoded`) et, si activé, le JSON (`application/json`). Les deux sont sérialisés dans `body`. Un corps `multipart/form-data` ou d'un autre type n'est **pas** parsé : `body` est omis et `content_type` permet de repérer la requête.
+- **Injection de logs (log forging)** : la ligne est toujours construite avec `JSON.stringify`, jamais par concaténation de chaînes. Un `\n` saisi dans un champ devient `\\n` dans la ligne, qui reste une seule ligne JSON valide.
 - **Fichiers statiques** : `express.static` est monté avant le logger dans `app.js` et répond directement. Les fichiers trouvés (ex. `/bootstrap/...`) ne sont donc pas journalisés. Un fichier introuvable retombe dans le flux normal et produit un `not_found`.
 - **`GET /metrics`** n'est ni journalisé ni compté dans les métriques (voir section 6).
 
 ### 1.5 Exemples
 
+> Ces exemples illustrent le schéma. Avant la validation finale, ils doivent être remplacés par des lignes **réellement émises** par l'application (voir section 9).
+
 Échec de connexion :
 
 ```json
-{"timestamp":"2026-10-20T12:00:00.123Z","level":"WARN","event_type":"auth_failure","request_id":"3f2b8c1e-5d4a-4b7e-9c1a-0e2f6a8d1b34","source_ip":"172.18.0.1","remote_addr":"172.18.0.1","method":"POST","endpoint":"/login","status_code":302,"duration_ms":3.1,"user":"admin@supportdesk.local","body":"{\"email\":\"admin@supportdesk.local\",\"password\":\"***\"}","user_agent":"curl/8.5.0","message":"login failed"}
+{"timestamp":"2026-10-20T12:00:00.123Z","level":"WARN","event_type":"auth_failure","request_id":"3f2b8c1e-5d4a-4b7e-9c1a-0e2f6a8d1b34","source_ip":"172.18.0.1","remote_addr":"172.18.0.1","method":"POST","endpoint":"/login","status_code":302,"duration_ms":3.1,"user":"admin@supportdesk.local","body":"{\"email\":\"admin@supportdesk.local\",\"password\":\"***\"}","user_agent":"curl/8.5.0","content_type":"application/x-www-form-urlencoded","host":"localhost:3000","message":"login failed"}
 ```
 
 Export du ticket d'un autre utilisateur (IDOR : `jdupont`, id 2, exporte le ticket 3 créé par l'utilisateur 3) :
 
 ```json
-{"timestamp":"2026-10-20T12:05:41.870Z","level":"INFO","event_type":"ticket_export","request_id":"9a7c4e20-1b3d-4f6a-8e52-7d0c9b1a2f45","source_ip":"172.18.0.1","remote_addr":"172.18.0.1","method":"GET","endpoint":"/tickets/3/export","status_code":200,"duration_ms":4.8,"user":"jdupont","user_id":2,"user_role":"user","resource_id":3,"resource_owner":3,"is_owner":false,"user_agent":"curl/8.5.0","message":"ticket exported"}
+{"timestamp":"2026-10-20T12:05:41.870Z","level":"INFO","event_type":"ticket_export","request_id":"9a7c4e20-1b3d-4f6a-8e52-7d0c9b1a2f45","source_ip":"172.18.0.1","remote_addr":"172.18.0.1","method":"GET","endpoint":"/tickets/3/export","status_code":200,"duration_ms":4.8,"user":"jdupont","user_id":2,"user_role":"user","resource_id":3,"resource_owner":3,"is_owner":false,"user_agent":"curl/8.5.0","host":"localhost:3000","message":"ticket exported"}
 ```
 
 Injection SQL sur la recherche :
 
 ```json
-{"timestamp":"2026-10-20T12:09:02.004Z","level":"INFO","event_type":"ticket_search","request_id":"c1d84f7b-6e2a-4a09-b3f1-5a8e7c2d9e60","source_ip":"172.18.0.1","remote_addr":"172.18.0.1","method":"POST","endpoint":"/tickets/search","status_code":200,"duration_ms":6.2,"user":"jdupont","user_id":2,"user_role":"user","body":"{\"search\":\"' OR 1=1--\"}","user_agent":"sqlmap/1.8","message":"ticket search"}
+{"timestamp":"2026-10-20T12:09:02.004Z","level":"INFO","event_type":"ticket_search","request_id":"c1d84f7b-6e2a-4a09-b3f1-5a8e7c2d9e60","source_ip":"172.18.0.1","remote_addr":"172.18.0.1","method":"POST","endpoint":"/tickets/search","status_code":200,"duration_ms":6.2,"user":"jdupont","user_id":2,"user_role":"user","body":"{\"search\":\"' OR 1=1--\"}","user_agent":"sqlmap/1.8","content_type":"application/x-www-form-urlencoded","host":"localhost:3000","message":"ticket search"}
 ```
 
-## 2. Fichier de logs
+Path traversal avec adresse IP falsifiée :
+
+```json
+{"timestamp":"2026-10-20T12:12:15.311Z","level":"INFO","event_type":"kb_view","request_id":"5e0b7a93-2c4d-4f81-a6d7-1b9c3e8f4a52","source_ip":"203.0.113.42","remote_addr":"172.18.0.1","method":"GET","endpoint":"/kb/view","status_code":200,"duration_ms":2.7,"user":"jdupont","user_id":2,"user_role":"user","query":"doc=..%2f..%2fetc%2fpasswd","x_forwarded_for":"203.0.113.42","user_agent":"curl/8.5.0","host":"localhost:3000","message":"kb document viewed"}
+```
+
+### 1.6 Entrées utilisateur capturées
+
+Toutes les surfaces par lesquelles un client peut envoyer des données à l'application, et ce que le log en conserve.
+
+| surface d'entrée | champ du log | traitement |
+|---|---|---|
+| Chemin de l'URL (dont paramètres de route `:id`) | `endpoint` | brut, non décodé, sans query string. `:id` est aussi extrait dans `resource_id` quand il désigne un ticket |
+| Query string | `query` | brute (encodée), tronquée à 1024 |
+| Corps de la requête | `body` | JSON sérialisé, secrets masqués (voir 1.4), tronqué à 1024 |
+| `User-Agent` | `user_agent` | brut, tronqué à 256 |
+| `X-Forwarded-For` | `x_forwarded_for` | brut, tronqué à 256 |
+| `Referer` | `referer` | brut, tronqué à 256 |
+| `Content-Type` | `content_type` | brut, tronqué à 256 |
+| `Host` | `host` | brut, tronqué à 256 |
+| Méthode HTTP | `method` | brute |
+| `Cookie`, `Authorization` | **jamais journalisés** | contiennent des secrets de session |
+| Autres en-têtes | non journalisés | hors périmètre actuel, ajout possible plus tard (version mineure) |
+
+Paramètres attendus par endpoint, et faille visée :
+
+| endpoint | entrée(s) | champ du log | faille visée |
+|---|---|---|---|
+| `POST /login` | `email`, `password` (masqué) | `body` (et `user` pour l'e-mail) | brute force |
+| `GET /tickets` | `status`, `priority`, `sort` | `query` | injection SQL |
+| `POST /tickets/search` | `search` | `body` | injection SQL |
+| `GET /tickets/:id` | `:id` | `endpoint`, `resource_id` | |
+| `GET /tickets/:id/export` | `:id` | `endpoint`, `resource_id` | IDOR |
+| `POST /tickets/:id/comment` | texte du commentaire | `body` | |
+| `GET /kb/view` | `doc` | `query` | path traversal |
+| `POST /profile` | champs du profil | `body` | |
+| `POST /admin/fetch` | `url` | `body` | SSRF |
+| tous | en-têtes listés ci-dessus | champs dédiés | contournement d'IP, outils d'attaque |
+
+Les noms exacts des paramètres sont ceux du code de l'application. En cas d'écart constaté entre ce tableau et le code, c'est le tableau qui est corrigé (procédure 8.2).
+
+## 2. Fichier de logs et acheminement vers Wazuh
+
+### 2.1 Fichier de logs
 
 | élément | décision |
 |---|---|
-| Chemin dans le conteneur | `/var/log/supportdesk/app.log` |
+| Chemin dans le conteneur | `/var/log/supportdesk/app.log` (identique dans `supportdesk` et dans `wazuh-manager`) |
 | Variable d'environnement | `LOG_FILE` (lue par `supportdesk`, voir section 5) |
 | Format | une ligne JSON par événement, schéma de la section 1, encodage UTF-8, saut de ligne `\n` à la fin de chaque ligne |
-| Création du dossier | le logger crée `/var/log/supportdesk/` s'il n'existe pas (`mkdirSync` récursif) |
-| Sortie standard | chaque événement est aussi écrit sur stdout, pour `docker logs` |
+| Contenu du fichier | **uniquement** des lignes JSON, chacune commençant par `{`. Aucun préfixe, aucune trace d'erreur, aucun message de démarrage |
+| Création | le logger crée `/var/log/supportdesk/` s'il n'existe pas (`mkdirSync` récursif, mode `0755`) et crée `app.log` vide (mode `0644`) **au démarrage de l'application**, avant la première requête |
+| Propriétaire | l'utilisateur de l'application (`node`). Le `Dockerfile` fait un `chown` du dossier si besoin |
+| Sortie standard | chaque événement est aussi écrit sur stdout, pour `docker logs`. Les traces d'erreur et messages de démarrage vont **uniquement** sur stdout ou stderr, jamais dans `app.log` |
 | Volume partagé | volume Docker nommé `app-logs` : monté en **écriture** dans `supportdesk`, en **lecture seule** dans `wazuh-manager` |
 | Rotation | **aucune**. Pour repartir de zéro : `docker compose down -v`. Ne jamais supprimer ni tronquer `app.log` pendant que Wazuh tourne |
 
-### Configuration Wazuh (`<localfile>`)
+### 2.2 Chaîne d'acheminement
 
-Ce bloc s'ajoute au fichier de configuration du **manager** Wazuh (`ossec.conf` dans le conteneur). Il est monté depuis le repo (chemin du compose officiel à confirmer : `wazuh/config/wazuh_cluster/wazuh_manager.conf`).
+```
+supportdesk écrit /var/log/supportdesk/app.log
+  → volume Docker app-logs (rw côté app, ro côté manager)
+  → wazuh-manager : logcollector (<localfile>, log_format json)
+  → décodeur JSON natif (champs sous data.*)
+  → règle de base 100000 (decoded_as json + location app.log)
+  → règles filles 100100 à 100999
+  → /var/ossec/logs/alerts/alerts.json
+  → wazuh-indexer
+  → wazuh-dashboard
+```
+
+### 2.3 Décisions d'acheminement
+
+- **Pas d'agent Wazuh.** Le manager lit directement le fichier avec `<localfile>`. Raison : un seul fichier, un seul hôte Docker, un volume partagé suffit. Un agent ajouterait un conteneur, un enrôlement (port 1515) et un point de panne sans bénéfice ici.
+- **Même chemin dans les deux conteneurs** : `/var/log/supportdesk/app.log`. La règle de base 100000 et le `<localfile>` en dépendent.
+- **Le bloc `<localfile>` arrive dans `ossec.conf` par montage du fichier de configuration complet du manager**, versionné dans le dépôt (`wazuh/config/wazuh_cluster/wazuh_manager.conf`, chemin du compose officiel à confirmer). On ne modifie pas `ossec.conf` à la main dans le conteneur, car la modification serait perdue à la recréation.
+- **Les règles arrivent par montage** de `wazuh/rules/supportdesk_rules.xml` vers `/var/ossec/etc/rules/supportdesk_rules.xml` dans le manager.
+- **Lecture seule** : le manager ne peut pas modifier `app.log`. Le volume est monté en `:ro`.
+- **Redémarrage** : toute modification de `ossec.conf` ou des règles demande un redémarrage du manager (`docker compose restart wazuh-manager`). `wazuh-logtest` permet de tester une règle avant.
+- **Un seul format sur ce fichier** : si une ligne n'est pas du JSON valide, le décodeur JSON échoue pour cette ligne et aucune règle ne se déclenche, **sans erreur visible**. D'où la contrainte « uniquement des lignes JSON » en 2.1 et la vérification automatique en section 9.
+- **Démarrage tardif du manager** : à vérifier au dry-run si les lignes écrites avant le démarrage du logcollector sont relues. Par prudence, les scénarios de test se lancent **après** que le manager est `healthy`.
+
+### 2.4 Configuration Wazuh (`<localfile>`)
+
+Ce bloc s'ajoute au fichier de configuration du **manager** Wazuh (`ossec.conf` dans le conteneur), monté depuis le repo (voir 2.3).
 
 ```xml
 <localfile>
@@ -123,6 +205,53 @@ Ce bloc s'ajoute au fichier de configuration du **manager** Wazuh (`ossec.conf` 
   <label key="@source">supportdesk</label>
 </localfile>
 ```
+
+### 2.5 Extrait du `docker-compose.yml`
+
+Pour qu'il n'y ait aucune ambiguïté sur les montages :
+
+```yaml
+services:
+  supportdesk:
+    environment:
+      LOG_FILE: /var/log/supportdesk/app.log
+    volumes:
+      - app-logs:/var/log/supportdesk
+
+  wazuh-manager:
+    volumes:
+      - app-logs:/var/log/supportdesk:ro
+      - ./wazuh/rules/supportdesk_rules.xml:/var/ossec/etc/rules/supportdesk_rules.xml
+      # + le montage du ossec.conf du compose officiel (voir 2.3)
+
+volumes:
+  app-logs:
+```
+
+### 2.6 Procédure de vérification (reproductible)
+
+À exécuter dans cet ordre. Une étape qui échoue indique où la chaîne est cassée.
+
+```bash
+# 1. L'app écrit bien dans le fichier
+docker compose exec supportdesk tail -n 3 /var/log/supportdesk/app.log
+
+# 2. Le manager voit le même fichier (volume partagé)
+docker compose exec wazuh-manager tail -n 3 /var/log/supportdesk/app.log
+
+# 3. Le logcollector a pris le fichier en charge
+docker compose exec wazuh-manager grep -i supportdesk /var/ossec/logs/ossec.log
+
+# 4. Une vraie ligne est décodée et déclenche la bonne règle
+docker compose exec -it wazuh-manager /var/ossec/bin/wazuh-logtest
+#    (coller une ligne de wazuh/tests/samples/, vérifier phase 2 : champs data.*,
+#     phase 3 : rule.id attendu)
+
+# 5. L'alerte est produite
+docker compose exec wazuh-manager grep '"id":"100100"' /var/ossec/logs/alerts/alerts.json
+```
+
+Résultat attendu à l'étape 5 : une alerte avec `rule.id`, `rule.level` et `data.event_type` conformes à la section 7.4. L'alerte doit aussi apparaître dans le dashboard Wazuh.
 
 ## 3. Services, ports et réseaux
 
@@ -203,13 +332,16 @@ Une fois les trois tags testés ensemble, **on ne les change plus** jusqu'à la 
 │   └── grafana/                # datasource + dashboard versionnés
 ├── wazuh/
 │   ├── config/                 # ossec.conf du manager, certificats (non versionnés)
-│   └── rules/supportdesk_rules.xml
+│   ├── rules/supportdesk_rules.xml
+│   └── tests/samples/          # lignes de log réelles rejouées dans wazuh-logtest
 ├── attacks/                    # Attack Plans et runbooks
 ├── tests/                      # tests fonctionnels et non fonctionnels
+│   └── check_log_contract.sh   # vérification de conformité des logs (section 9)
 └── docs/
+    └── log-schema.json         # JSON Schema du log (section 9)
 ```
 
-Le compose de la pile Wazuh vient du dépôt officiel `wazuh-docker` (`single-node`). Il est **copié dans ce dépôt** (version figée) et fusionné dans le `docker-compose.yml` racine. Les fichiers de configuration du repo font foi : ce contrat ne les duplique pas, sauf le point ci-dessous.
+Le compose de la pile Wazuh vient du dépôt officiel `wazuh-docker` (`single-node`). Il est **copié dans ce dépôt** (version figée) et fusionné dans le `docker-compose.yml` racine. Les fichiers de configuration du repo font foi : ce contrat ne les duplique pas, sauf les points repris en 2.5 et 4.4.
 
 ### 4.4 Configuration de Prometheus
 
@@ -246,6 +378,7 @@ La cible est le **nom du service** (`supportdesk`), car `localhost` désignerait
 - Certificats Wazuh : générés **une seule fois** avant le premier démarrage.
 - Wazuh : `wazuh-indexer` puis `wazuh-manager` puis `wazuh-dashboard`.
 - Monitoring : `supportdesk` puis `prometheus` puis `grafana`.
+- Logs : `supportdesk` doit avoir créé `app.log` avant que le manager ne démarre son logcollector. `wazuh-manager` dépend donc aussi de `supportdesk` (`condition: service_healthy`).
 - Healthchecks prévus : `supportdesk` (requête sur `/metrics`), `prometheus` (`/-/healthy`), `grafana` (`/api/health`). Pour Wazuh, ceux du compose officiel s'il y en a. Les `depends_on` utilisent `condition: service_healthy` quand un healthcheck existe.
 
 ### 4.7 Démarrage
@@ -357,6 +490,8 @@ Les métriques par défaut de `prom-client` (`process_*`, `nodejs_*`) sont activ
 
 - Le champ d'adresse s'appelle `source_ip` (nom imposé par le sujet) et non `srcip`. Les règles de corrélation utilisent donc `<same_field>source_ip</same_field>` et non `<same_source_ip />`. À confirmer au dry-run.
 - Une règle Wazuh ne compare pas deux champs entre eux (d'où `is_owner`, voir 1.4).
+- Les champs `query` et `endpoint` sont **bruts** (voir 1.4) : les motifs d'attaque doivent couvrir les formes encodées (`%27`, `%2e%2e`, `%252e`, `%2f`, `+`) en plus des formes claires.
+- Les champs de la section 1 sont lus sous `data.*` dans les règles (ex. `data.event_type`). Un champ absent du log (voir règle « champ omis ») ne matche aucune condition : les règles ne doivent pas supposer sa présence.
 - Chaque règle déclare un `mitre` quand une technique s'applique.
 
 ### 7.4 Correspondance `event_type` vers règles prévues
@@ -367,16 +502,17 @@ Proposition de départ, à finaliser par la personne qui écrit les règles.
 |---|---|---|---|---|
 | 100100 | `auth_failure` | 1 événement | 5 | T1110.001 |
 | 100110 | `auth_failure`, même `source_ip` | 5 en 60 s | 10 | T1110 |
-| 100200 | `ticket_list` ou `ticket_search` avec motif SQL dans `body` ou `query` (`'`, `UNION`, `--`, `OR 1=1`) | 1 événement | 10 | T1190 |
+| 100200 | `ticket_list` ou `ticket_search` avec motif SQL dans `body` ou `query` (`'` ou `%27`, `UNION`, `--`, `OR 1=1`) | 1 événement | 10 | T1190 |
 | 100210 | `server_error` sur un endpoint `/tickets` | 1 événement | 7 | T1190 |
 | 100300 | `ticket_export` avec `is_owner` = `false` et `user_role` = `user` | 1 événement | 7 | T1190 |
 | 100310 | `ticket_export`, même `user`, `resource_id` différents | 10 en 60 s | 10 | T1190 |
 | 100320 | `access_denied`, même `source_ip` | 3 en 60 s | 7 | |
-| 100400 | `kb_view` avec `..` ou `%2e` dans `query` | 1 événement | 10 | T1190 |
+| 100400 | `kb_view` avec `..`, `%2e` (toute casse) ou `%252e` dans `query` | 1 événement | 10 | T1190 |
 | 100410 | `admin_fetch` dont l'URL cible `localhost`, `127.0.0.1` ou `169.254.` | 1 événement | 12 | T1190 |
 | 100500 | `not_found`, même `source_ip` | 15 en 30 s | 8 | T1595.003 |
 | 100510 | `user_agent` contenant `sqlmap`, `hydra`, `gobuster`, `ffuf` ou `nikto` | 1 événement | 8 | T1595 |
 | 100520 | `source_ip` différents pour un même `remote_addr` (rotation de `X-Forwarded-For`) | 5 en 60 s | 8 | bonus |
+| 100530 | `input_truncated` = `true` (payload volumineux, évasion possible par remplissage) | 1 événement | 7 | T1190 |
 | 100900 | `server_error`, même `source_ip` | 3 en 60 s | 10 | |
 
 Seuils indicatifs : ils seront ajustés avec le script de trafic réaliste pour mesurer les faux positifs.
@@ -399,6 +535,7 @@ Seuils indicatifs : ils seront ajustés avec le script de trafic réaliste pour 
 1. Toute modification du contrat est proposée à l'équipe avant d'être appliquée.
 2. Un **changement incompatible** (renommer ou supprimer un champ, un `event_type` ou une métrique) passe en version majeure et prévient immédiatement les responsables logger et règles.
 3. Chaque modification est ajoutée à l'historique ci-dessous.
+4. Si l'application émet autre chose que ce que le contrat décrit, on corrige **l'un ou l'autre** dans la même modification, jamais seulement le code (voir section 9).
 
 ### 8.3 Historique
 
@@ -406,6 +543,7 @@ Seuils indicatifs : ils seront ajustés avec le script de trafic réaliste pour 
 |---|---|---|---|
 | 0.1 | 2026-10-19 | Hugo | premier jet |
 | 0.2 | 2026-10-20 | Hugo | schéma de logs basé sur l'application (ajout de `user_id`, `is_owner`), sections 2 à 8 complétées |
+| 0.3 | 2026-10-21 | Hugo | ajout des entrées utilisateur capturées (1.6) et des champs `x_forwarded_for`, `referer`, `content_type`, `host`, `input_truncated`; décisions sur l'encodage, la troncature, le masquage et l'injection de logs (1.4); acheminement complet des logs jusqu'à Wazuh (section 2, ajout 2.2 à 2.6); règle 100530; vérification de conformité (section 9) |
 
 ### 8.4 Validation
 
@@ -414,3 +552,74 @@ Seuils indicatifs : ils seront ajustés avec le script de trafic réaliste pour 
 | | | |
 | | | |
 | | | |
+
+## 9. Vérification de conformité
+
+Le contrat n'a de valeur que si l'application émet **exactement** ce qu'il décrit. Une divergence produit des règles qui ne se déclenchent jamais, sans erreur visible. Cette section définit comment vérifier.
+
+### 9.1 Éléments de vérification
+
+| élément | emplacement | rôle |
+|---|---|---|
+| JSON Schema du log | `docs/log-schema.json` | décrit les champs, types, champs obligatoires et la liste fermée de `event_type` du tableau 1.1 et 1.2, avec `additionalProperties: false` |
+| Script de conformité | `tests/check_log_contract.sh` | lancé sur les vrais logs, échoue si une vérification ci-dessous n'est pas satisfaite |
+| Échantillons réels | `wazuh/tests/samples/*.log` | lignes **copiées depuis l'application**, rejouées dans `wazuh-logtest` |
+| Scénario de couverture | `tests/` | produit au moins une fois chaque `event_type` de la liste fermée |
+
+### 9.2 Vérifications automatiques
+
+Chaque commande s'exécute sur `app.log` (récupéré par `docker compose cp supportdesk:/var/log/supportdesk/app.log .`) et doit produire la sortie indiquée.
+
+```bash
+# 1. Toutes les lignes sont du JSON valide. Attendu : aucune erreur
+jq -e . app.log > /dev/null
+
+# 2. Aucune ligne ne commence autrement que par "{". Attendu : 0
+grep -vc '^{' app.log
+
+# 3. Champs obligatoires présents. Attendu : sortie vide
+jq -c 'select([.timestamp,.level,.event_type,.request_id,.source_ip,.remote_addr,
+  .method,.endpoint,.status_code,.duration_ms,.message] | any(. == null))' app.log
+
+# 4. Schéma plat, aucun null, aucune chaîne vide. Attendu : sortie vide
+jq -c 'select(to_entries | any(.value == null or .value == "" or
+  (.value | type) == "object" or (.value | type) == "array"))' app.log
+
+# 5. event_type dans la liste fermée. Attendu : sortie vide
+jq -r '.event_type' app.log | sort -u | grep -vxE \
+  'auth_success|auth_failure|logout|ticket_list|ticket_search|ticket_view|ticket_export|ticket_comment|kb_view|profile_update|admin_access|admin_fetch|access_denied|not_found|server_error|http_request'
+
+# 6. Aucun mot de passe en clair. Attendu : 0
+grep -ciE 'password\\":\\"[^*]' app.log
+
+# 7. Aucun en-tête secret journalisé. Attendu : 0
+grep -ciE '"(cookie|authorization)"' app.log
+
+# 8. Aucune ligne de /metrics. Attendu : 0
+jq -c 'select(.endpoint == "/metrics")' app.log | wc -l
+
+# 9. Cohérence logs / métriques : le nombre de lignes d'un event_type
+#    correspond à supportdesk_events_total{event_type="..."} sur /metrics
+```
+
+### 9.3 Critères de conformité
+
+Le contrat est considéré **conforme** quand :
+
+- les vérifications 1 à 8 donnent le résultat attendu sur un log issu du scénario de couverture ;
+- chaque `event_type` de la section 1.2 apparaît au moins une fois dans ce log ;
+- les exemples de la section 1.5 sont des lignes réelles de ce log (copiées, pas écrites à la main) ;
+- chaque échantillon de `wazuh/tests/samples/` déclenche dans `wazuh-logtest` la règle attendue de la section 7.4 ;
+- la procédure 2.6 passe de l'étape 1 à l'étape 5.
+
+Le script est relancé après toute modification du logger, des règles ou de ce contrat.
+
+### 9.4 État actuel
+
+| vérification | statut | date |
+|---|---|---|
+| JSON Schema écrit (`docs/log-schema.json`) | à faire | |
+| Script `check_log_contract.sh` écrit | à faire | |
+| Logs réels conformes (9.3) | à faire | |
+| Exemples 1.5 remplacés par des lignes réelles | à faire | |
+| Procédure 2.6 validée de bout en bout (dry-run) | à faire | |

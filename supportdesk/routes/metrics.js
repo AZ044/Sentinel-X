@@ -1,23 +1,9 @@
-// routes/metrics.js
-//
-// Définit les métriques Prometheus de l'application (CONTRACT.md section 6) et la
-// route GET /metrics qui les expose. Ce fichier ne contient AUCUNE logique de
-// journalisation : c'est middleware/logger.js qui appelle .inc() / .observe() sur
-// les compteurs ci-dessous à chaque requête.
-//
-// Dépendance à installer (met à jour package.json ET package-lock.json, le
-// Dockerfile utilise `npm ci`) :
-//   npm install prom-client --save
-
 const express = require('express')
 const client = require('prom-client')
 
 const router = express.Router()
 
-// Métriques par défaut du processus Node (process_*, nodejs_*) -- CONTRACT.md 6.1
 client.collectDefaultMetrics()
-
-// --- CONTRACT.md 6.1 : les 5 métriques applicatives -----------------------------
 
 const httpRequestsTotal = new client.Counter({
   name: 'supportdesk_http_requests_total',
@@ -49,9 +35,6 @@ const eventsTotal = new client.Counter({
   labelNames: ['event_type', 'level']
 })
 
-// --- CONTRACT.md 6 : endpoint ---------------------------------------------------
-// Pas d'authentification (environnement de laboratoire). Cette route n'est elle-même
-// ni journalisée ni comptée : voir le garde au tout début de middleware/logger.js.
 router.get('/metrics', async (req, res) => {
   try {
     res.set('Content-Type', client.register.contentType)

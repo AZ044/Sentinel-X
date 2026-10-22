@@ -1,316 +1,285 @@
-  const fs = require('fs')
-  const path = require('path')
-  const crypto = require('crypto')
-  const {
-    authAttemptsTotal,
-    securityThreatsTotal,
-    ticketOperationsTotal
-  } = require('../routes/metrics')
+// middleware/logger.js
+//
+// Middleware de journalisation structurée, conforme à CONTRACT.md v1.0 (section 1
+// pour le schéma, section 2 pour le fichier de logs, section 6 pour les métriques).
+//
+// Ce fichier fait deux choses à chaque requête, à partir des mêmes informations :
+//   1. il écrit une ligne JSON dans app.log (pour Wazuh)
+//   2. il incrémente les compteurs Prometheus (pour Grafana)
+// Voir routes/metrics.js pour la définition des compteurs.
 
-  // Ensure logs directory exists
-  const logFilePath = process.env.LOG_FILE_PATH || path.join(__dirname, '..', 'logs', 'app.log')
-  try {
-    const logDir = path.dirname(logFilePath)
-    if (!fs.existsSync(logDir)) {
-      fs.mkdirSync(logDir, { recursive: true })
-    }
-  } catch (err) {
-    console.error('Failed to initialize log directory:', err.message)
+const fs = require('fs')
+const path = require('path')
+const crypto = require('crypto')
+const {
+  httpRequestsTotal,
+  httpRequestDurationSeconds,
+  httpRequestsInFlight,
+  authAttemptsTotal,
+  eventsTotal
+} = require('../routes/metrics')
+
+// --- CONTRACT.md 1.3 : niveaux, et seuil minimum écrit (LOG_LEVEL, section 5) ---
+
+const LEVEL_RANK = { INFO: 0, WARN: 1, ERROR: 2 }
+const MIN_LEVEL = (process.env.LOG_LEVEL || 'INFO').toUpperCase()
+const MIN_LEVEL_RANK = LEVEL_RANK[MIN_LEVEL] !== undefined ? LEVEL_RANK[MIN_LEVEL] : LEVEL_RANK.INFO
+
+// --- CONTRACT.md 2.1 : fichier de logs ------------------------------------------
+// LOG_FILE est le nom retenu par le contrat. LOG_FILE_PATH est accepté en repli
+// pour ne pas casser le docker-compose.yml actuel : à renommer en LOG_FILE côté
+// compose pour que le code et le contrat disent la même chose.
+const LOG_FILE =
+  process.env.LOG_FILE ||
+  process.env.LOG_FILE_PATH ||
+  path.join(__dirname, '..', 'logs', 'app.log')
+
+// Le dossier et le fichier doivent exister AVANT la première requête (CONTRACT.md 2.1).
+try {
+  const logDir = path.dirname(LOG_FILE)
+  if (!fs.existsSync(logDir)) {
+    fs.mkdirSync(logDir, { recursive: true, mode: 0o755 })
   }
-
-  // Create persistent append stream for high performance file logging
-  let logFileStream = null
-  try {
-    logFileStream = fs.createWriteStream(logFilePath, { flags: 'a' })
-    logFileStream.on('error', (err) => {
-      console.error('Log file stream error:', err.message)
-    })
-  } catch (err) {
-    console.error('Failed to create log file stream:', err.message)
+  if (!fs.existsSync(LOG_FILE)) {
+    fs.closeSync(fs.openSync(LOG_FILE, 'a', 0o644))
   }
+} catch (err) {
+  // Les erreurs d'initialisation vont sur stderr, jamais dans app.log (CONTRACT.md 2.1).
+  console.error('[logger] impossible d\'initialiser le fichier de logs:', err.message)
+}
 
-  /**
-   * Output log entry to STDOUT and the log file
-   */
-  function emitLog(entry) {
-    const line = JSON.stringify(entry)
-    // STDOUT for container / Docker log collector
-    console.log(line)
+let logFileStream = null
+try {
+  logFileStream = fs.createWriteStream(LOG_FILE, { flags: 'a' })
+  logFileStream.on('error', (err) => {
+    console.error('[logger] erreur du flux de log:', err.message)
+  })
+} catch (err) {
+  console.error('[logger] impossible d\'ouvrir le flux de log:', err.message)
+}
 
-    // Append to dedicated log file for Wazuh agent
-    if (logFileStream && logFileStream.writable) {
-      logFileStream.write(line + '\n')
-    } else {
-      try {
-        fs.appendFileSync(logFilePath, line + '\n')
-      } catch (_) {}
+// Écrit une ligne sur stdout (toujours) et dans app.log (si le niveau le permet).
+// app.log ne contient JAMAIS rien d'autre qu'une ligne JSON par événement (CONTRACT.md 2.1).
+function emitLog(entry) {
+  const line = JSON.stringify(entry)
+  console.log(line)
+
+  if (LEVEL_RANK[entry.level] < MIN_LEVEL_RANK) return
+
+  if (logFileStream && logFileStream.writable) {
+    logFileStream.write(line + '\n')
+  } else {
+    try {
+      fs.appendFileSync(LOG_FILE, line + '\n')
+    } catch (_) {
+      // Rien : on ne doit jamais faire planter une requête pour un problème de log.
     }
   }
+}
 
-  /**
-   * Sanitize query and body objects to redact passwords/sensitive keys
-   */
-  function sanitizeData(data) {
-    if (!data || typeof data !== 'object') {
-      return data || ''
-    }
+// --- CONTRACT.md 1.4 : secrets masqués dans body --------------------------------
 
-    const clean = {}
-    for (const [key, val] of Object.entries(data)) {
-      const lowerKey = key.toLowerCase()
-      if (lowerKey.includes('password') || lowerKey.includes('secret') || lowerKey.includes('token')) {
-        clean[key] = '[REDACTED]'
-      } else if (typeof val === 'object' && val !== null) {
-        clean[key] = sanitizeData(val)
+const SECRET_BODY_KEYS = new Set([
+  'password', 'new_password', 'current_password', 'confirm_password',
+  'token', 'csrf', '_csrf'
+])
+
+function maskSecrets(bodyObj) {
+  const out = {}
+  for (const [key, val] of Object.entries(bodyObj)) {
+    out[key] = SECRET_BODY_KEYS.has(key.toLowerCase()) ? '***' : val
+  }
+  return out
+}
+
+// --- CONTRACT.md 1.1 / 1.4 : troncature (query/body 1024, en-têtes 256) --------
+
+function truncate(str, maxLen) {
+  if (str === undefined || str === null) return { value: undefined, truncated: false }
+  const s = String(str)
+  if (s.length <= maxLen) return { value: s, truncated: false }
+  return { value: s.slice(0, maxLen), truncated: true }
+}
+
+// --- CONTRACT.md 1.2 / 1.6 : table des routes connues ---------------------------
+// Sert à la fois à construire le `route` normalisé des métriques (6.2 : jamais
+// l'URL réelle) et à classer l'event_type métier (1.2). Le `pattern` matche
+// l'endpoint BRUT (non décodé), comme l'exige 1.4.
+const ROUTES = [
+  { method: 'POST', pattern: /^\/login$/, name: '/login' },
+  { method: 'GET', pattern: /^\/login$/, name: '/login' },
+  { method: 'GET', pattern: /^\/logout$/, name: '/logout', eventType: 'logout' },
+  { method: 'GET', pattern: /^\/dashboard$/, name: '/dashboard' },
+  { method: 'GET', pattern: /^\/tickets$/, name: '/tickets', eventType: 'ticket_list' },
+  { method: 'POST', pattern: /^\/tickets\/search$/, name: '/tickets/search', eventType: 'ticket_search' },
+  { method: 'GET', pattern: /^\/tickets\/(\d+)\/export$/, name: '/tickets/:id/export', eventType: 'ticket_export', hasId: true },
+  { method: 'POST', pattern: /^\/tickets\/(\d+)\/comment$/, name: '/tickets/:id/comment', eventType: 'ticket_comment', hasId: true },
+  { method: 'GET', pattern: /^\/tickets\/(\d+)$/, name: '/tickets/:id', eventType: 'ticket_view', hasId: true },
+  { method: 'GET', pattern: /^\/kb$/, name: '/kb' },
+  { method: 'GET', pattern: /^\/kb\/view$/, name: '/kb/view', eventType: 'kb_view' },
+  { method: 'GET', pattern: /^\/profile$/, name: '/profile' },
+  { method: 'POST', pattern: /^\/profile$/, name: '/profile', eventType: 'profile_update' },
+  { method: 'GET', pattern: /^\/admin$/, name: '/admin', eventType: 'admin_access' },
+  { method: 'POST', pattern: /^\/admin\/fetch$/, name: '/admin/fetch', eventType: 'admin_fetch' }
+]
+
+function matchRoute(method, endpoint) {
+  for (const r of ROUTES) {
+    if (r.method !== method) continue
+    const m = r.pattern.exec(endpoint)
+    if (m) return { ...r, resourceId: r.hasId ? Number(m[1]) : undefined }
+  }
+  return null
+}
+
+// --- middleware principal --------------------------------------------------------
+
+function logger(req, res, next) {
+  // CONTRACT.md 6 : GET /metrics n'est ni journalisé ni compté.
+  if (req.path === '/metrics') return next()
+
+  const startHr = process.hrtime.bigint()
+  httpRequestsInFlight.inc()
+
+  res.on('finish', () => {
+    httpRequestsInFlight.dec()
+
+    const durationMs = Math.round(Number(process.hrtime.bigint() - startHr) / 1e5) / 10
+    const statusCode = res.statusCode
+    const method = req.method
+    // CONTRACT.md 1.4 : endpoint brut, non décodé -- originalUrl l'est, req.path non.
+    const endpoint = req.originalUrl ? req.originalUrl.split('?')[0] : req.path
+    const location = res.getHeader('Location') || ''
+
+    const route = matchRoute(method, endpoint)
+    const routeLabel = route ? route.name : 'unmatched'
+
+    // --- identité (champs optionnels, omis si inconnus) ---
+    const userId = req.session && req.session.userId ? req.session.userId : undefined
+    const userRole = req.session && req.session.role ? req.session.role : undefined
+    const sessionUser = req.session && req.session.username ? req.session.username : undefined
+    const loginAttemptUser = req.body && req.body.email ? req.body.email : undefined
+    const user = sessionUser || loginAttemptUser || undefined
+
+    // --- event_type / level / message : ordre du plus spécifique au plus général ---
+    // (CONTRACT.md 1.2 : "si plusieurs s'appliquent, on garde le plus spécifique")
+    let eventType = 'http_request'
+    let level = 'INFO'
+    let message = `${method} ${endpoint} -> ${statusCode}`
+
+    if (method === 'POST' && route && route.name === '/login') {
+      if (String(location).includes('/dashboard')) {
+        eventType = 'auth_success'
+        level = 'INFO'
+        message = `Authentication successful for user: ${user || 'unknown'}`
+        authAttemptsTotal.inc({ result: 'success' })
       } else {
-        clean[key] = val
+        eventType = 'auth_failure'
+        level = 'WARN'
+        message = `Authentication failed for user: ${user || 'unknown'}`
+        authAttemptsTotal.inc({ result: 'failure' })
       }
-    }
-    return clean
-  }
-
-  /**
-   * Detect SQL injection patterns
-   */
-  function checkSqlInjection(input) {
-    if (!input) return false
-    const str = typeof input === 'object' ? JSON.stringify(input) : String(input)
-    const sqliPatterns = [
-      /(\%27)|(\')|(\-\-)|(\%23)|(#)/i,
-      /((\%3D)|(=))[^\n]*((\%27)|(\')|(\-\-)|(\%3B)|(;))/i,
-      /\w*((\%27)|(\'))(\s*)((\%6F)|o|(\%4F))((\%72)|r|(\%52))/i,
-      /((\%27)|(\'))(\s*)(union|select|insert|delete|update|drop|truncate)/i,
-      /union\s+(all\s+)?select/i,
-      /or\s+['"\d\s]+=['"\d\s]+/i,
-      /\/\*.*?\*\//i
-    ]
-    return sqliPatterns.some(pattern => pattern.test(str))
-  }
-
-  /**
-   * Detect Directory / Path Traversal patterns
-   */
-  function checkPathTraversal(input) {
-    if (!input) return false
-    const str = typeof input === 'object' ? JSON.stringify(input) : String(input)
-    const traversalPatterns = [
-      /\.\.(\/|\\|%2f|%5c)/i,
-      /(%2e%2e|\.\.)/i,
-      /\/etc\/passwd/i,
-      /c:\\windows/i,
-      /win\.ini/i
-    ]
-    return traversalPatterns.some(pattern => pattern.test(str))
-  }
-
-  /**
-   * Detect SSRF patterns
-   */
-  function checkSsrf(url) {
-    if (!url || typeof url !== 'string') return false
-    const ssrfPatterns = [
-      /localhost/i,
-      /127\.0\.0\./,
-      /0\.0\.0\.0/,
-      /169\.254\./,
-      /^https?:\/\/10\./,
-      /^https?:\/\/172\.(1[6-9]|2\d|3[01])\./,
-      /^https?:\/\/192\.168\./,
-      /::1/,
-      /internal/i,
-      /wazuh/i,
-      /prometheus/i
-    ]
-    return ssrfPatterns.some(pattern => pattern.test(url))
-  }
-
-  /**
-   * Core Structured Logging Middleware
-   */
-  function logger(req, res, next) {
-    // Skip Prometheus metrics endpoint to prevent log noise
-    if (req.path === '/metrics' && process.env.LOG_METRICS_ENDPOINT !== 'true') {
-      return next()
+    } else if (route && route.eventType === 'logout') {
+      eventType = 'logout'
+      level = 'INFO'
+      message = `User ${user || 'unknown'} logged out`
+    } else if (statusCode === 403) {
+      // CONTRACT.md 1.2 : réponse 403 -> access_denied, quelle que soit la route visée.
+      eventType = 'access_denied'
+      level = 'WARN'
+      message = `Forbidden access attempt to ${endpoint} by ${user || 'anonymous'}`
+    } else if (statusCode >= 500) {
+      eventType = 'server_error'
+      level = 'ERROR'
+      message = `Internal server error on ${method} ${endpoint}`
+    } else if (statusCode === 404) {
+      eventType = 'not_found'
+      level = 'WARN'
+      message = `Resource not found: ${endpoint}`
+    } else if (route && route.eventType) {
+      eventType = route.eventType
+      level = 'INFO'
+      message = `${method} ${route.name} -> ${statusCode}`
     }
 
-    const startTime = Date.now()
+    eventsTotal.inc({ event_type: eventType, level })
+    httpRequestsTotal.inc({ method, route: routeLabel, status_code: String(statusCode) })
+    httpRequestDurationSeconds.observe({ method, route: routeLabel }, durationMs / 1000)
 
-    // Generate unique correlation ID for end-to-end tracing
-    const correlationId = crypto.randomUUID()
-    req.correlationId = correlationId
-    res.setHeader('X-Correlation-ID', correlationId)
+    // --- entrées utilisateur (CONTRACT.md 1.4 / 1.6) ---
+    let inputTruncated = false
 
-    // Attach a context object for routes to annotate
-    req.logContext = req.logContext || {}
+    // query : BRUTE (encodée, non décodée), c'est une chaîne, pas un objet.
+    const rawQuery = req.originalUrl && req.originalUrl.includes('?')
+      ? req.originalUrl.split('?').slice(1).join('?')
+      : undefined
+    const queryT = truncate(rawQuery, 1024)
+    if (queryT.truncated) inputTruncated = true
 
-    // Resolve client IP (supporting reverse proxies and Docker bridge)
-    const sourceIp = (req.headers && req.headers['x-forwarded-for'] ? req.headers['x-forwarded-for'].split(',')[0].trim() : null)
-      || req.ip
-      || (req.socket ? req.socket.remoteAddress : null)
-      || 'unknown'
+    // body : uniquement si le formulaire a été parsé (express.urlencoded), sinon omis.
+    let bodyStr
+    const contentType = req.headers['content-type'] || ''
+    if (
+      contentType.startsWith('application/x-www-form-urlencoded') &&
+      req.body &&
+      Object.keys(req.body).length > 0
+    ) {
+      const masked = maskSecrets(req.body)
+      const bodyT = truncate(JSON.stringify(masked), 1024)
+      bodyStr = bodyT.value
+      if (bodyT.truncated) inputTruncated = true
+    }
 
-    // Hook into response finish event
-    res.on('finish', () => {
-      const durationMs = Date.now() - startTime
-      const statusCode = res.statusCode
-      const location = res.getHeader('Location') || ''
-      const endpoint = req.originalUrl ? req.originalUrl.split('?')[0] : req.path
+    const uaT = truncate(req.headers['user-agent'], 256)
+    const xffT = truncate(req.headers['x-forwarded-for'], 256)
+    const refT = truncate(req.headers['referer'], 256)
+    const ctT = truncate(contentType || undefined, 256)
+    const hostT = truncate(req.headers['host'], 256)
+    if (uaT.truncated || xffT.truncated || refT.truncated || ctT.truncated || hostT.truncated) {
+      inputTruncated = true
+    }
 
-      // Determine user identity
-      const sessionUser = req.session ? req.session.username : null
-      const loginAttemptUser = (req.body && (req.body.email || req.body.username)) ? (req.body.email || req.body.username) : null
-      const user = sessionUser || loginAttemptUser || 'anonymous'
-      const userId = (req.session && req.session.userId) ? req.session.userId : null
-      const userRole = (req.session && req.session.role) ? req.session.role : 'anonymous'
+    // --- IP (CONTRACT.md 1.4 : falsifiable vs réelle) ---
+    const sourceIp = req.ip || 'unknown'
+    const remoteAddr = (req.socket && req.socket.remoteAddress) || 'unknown'
 
-      let level = 'INFO'
-      let eventType = 'http_request'
-      let message = `${req.method} ${endpoint} completed with status ${statusCode}`
-      let threatDetected = req.logContext.threat_detected || null
-      let effectiveStatusCode = statusCode
+    // --- construction de la ligne (champs obligatoires d'abord) ---
+    const logEntry = {
+      timestamp: new Date().toISOString(),
+      level,
+      event_type: eventType,
+      request_id: crypto.randomUUID(),
+      source_ip: sourceIp,
+      remote_addr: remoteAddr,
+      method,
+      endpoint,
+      status_code: statusCode,
+      duration_ms: durationMs,
+      message
+    }
 
-      // 1. Analyze Authentication Events
-      if (req.method === 'POST' && endpoint === '/login') {
-        if (location.includes('error=1') || req.logContext.auth_failed) {
-          eventType = 'auth_failure'
-          level = 'WARN'
-          effectiveStatusCode = 401
-          message = `Authentication failed for user: ${user}`
-          authAttemptsTotal.inc({ status: 'failure' })
-        } else if (location.includes('/dashboard') || req.session?.userId) {
-          eventType = 'auth_success'
-          level = 'INFO'
-          message = `Authentication successful for user: ${user}`
-          authAttemptsTotal.inc({ status: 'success' })
-        }
-      } else if (endpoint === '/logout') {
-        eventType = 'auth_logout'
-        level = 'INFO'
-        message = `User ${user} logged out`
-      }
+    // champs optionnels : ajoutés UNIQUEMENT s'ils ont une valeur (jamais null/'')
+    if (user) logEntry.user = user
+    if (userId) logEntry.user_id = userId
+    if (userRole) logEntry.user_role = userRole
+    if (route && route.hasId) logEntry.resource_id = route.resourceId
+    if (res.locals && res.locals.resource_owner !== undefined) {
+      logEntry.resource_owner = res.locals.resource_owner
+      logEntry.is_owner = userId !== undefined && userId === res.locals.resource_owner
+    }
+    if (uaT.value) logEntry.user_agent = uaT.value
+    if (xffT.value) logEntry.x_forwarded_for = xffT.value
+    if (refT.value) logEntry.referer = refT.value
+    if (ctT.value) logEntry.content_type = ctT.value
+    if (hostT.value) logEntry.host = hostT.value
+    if (queryT.value) logEntry.query = queryT.value
+    if (bodyStr) logEntry.body = bodyStr
+    if (inputTruncated) logEntry.input_truncated = true
 
-      // 2. Analyze Access Control & Unauthorized Access
-      if (req.logContext.auth_required || (statusCode === 302 && location === '/login' && endpoint !== '/login' && endpoint !== '/')) {
-        if (eventType === 'http_request') {
-          eventType = 'unauthorized_access'
-          level = 'WARN'
-          message = `Unauthenticated access attempt to protected endpoint ${endpoint}`
-          securityThreatsTotal.inc({ threat_type: 'unauthorized' })
-        }
-      }
+    emitLog(logEntry)
+  })
 
-      if (statusCode === 403 || req.logContext.forbidden) {
-        eventType = 'forbidden_access'
-        level = 'WARN'
-        message = `Forbidden access attempt to ${endpoint} by user ${user}`
-        securityThreatsTotal.inc({ threat_type: 'forbidden' })
-      }
+  next()
+}
 
-      // 3. Analyze Security Threats (SQLi, Traversal, SSRF, IDOR)
-      const hasSqliQuery = checkSqlInjection(req.query)
-      const hasSqliBody = checkSqlInjection(req.body)
-      if (hasSqliQuery || hasSqliBody || req.logContext.sqli_detected) {
-        threatDetected = 'sqli'
-        eventType = 'suspicious_sqli'
-        level = 'WARN'
-        message = `SQL injection attempt detected on ${endpoint}`
-        securityThreatsTotal.inc({ threat_type: 'sqli' })
-      }
-
-      if (endpoint === '/kb/view' && (checkPathTraversal(req.query.doc) || req.logContext.traversal_detected)) {
-        threatDetected = 'path_traversal'
-        eventType = 'suspicious_traversal'
-        level = 'WARN'
-        message = `Path traversal sequence detected in kb document parameter: ${req.query.doc}`
-        securityThreatsTotal.inc({ threat_type: 'path_traversal' })
-      }
-
-      if (endpoint === '/admin/fetch' && (checkSsrf(req.body?.url) || req.logContext.ssrf_detected)) {
-        threatDetected = 'ssrf'
-        eventType = 'suspicious_ssrf'
-        level = 'WARN'
-        message = `Potential SSRF attempt targeting internal/private resource: ${req.body?.url}`
-        securityThreatsTotal.inc({ threat_type: 'ssrf' })
-      }
-
-      if (req.logContext.idor_detected) {
-        threatDetected = 'idor'
-        eventType = 'suspicious_idor'
-        level = 'WARN'
-        message = `IDOR detected: user ${userId} accessed resource owned by user ${req.logContext.resource_owner}`
-        securityThreatsTotal.inc({ threat_type: 'idor' })
-      }
-
-      // 4. Analyze Business / Endpoint Specific Events
-      if (eventType === 'http_request') {
-        if (endpoint === '/tickets' && req.method === 'GET') {
-          eventType = 'ticket_list'
-        } else if (endpoint === '/tickets/search' && req.method === 'POST') {
-          eventType = 'ticket_search'
-          message = `Ticket search executed with query: ${req.body?.search || ''}`
-        } else if (endpoint.match(/^\/tickets\/\d+\/export$/)) {
-          eventType = 'ticket_export'
-          message = `Ticket #${req.logContext.ticket_id || 'unknown'} exported by ${user}`
-        } else if (endpoint.match(/^\/tickets\/\d+\/comment$/)) {
-          eventType = 'ticket_comment'
-          message = `Comment added on ticket #${req.logContext.ticket_id || 'unknown'} by ${user}`
-        } else if (endpoint.match(/^\/tickets\/\d+$/)) {
-          eventType = 'ticket_view'
-        } else if (endpoint === '/kb') {
-          eventType = 'kb_list'
-        } else if (endpoint === '/kb/view') {
-          eventType = 'kb_view'
-        } else if (endpoint === '/admin') {
-          eventType = 'admin_view'
-        } else if (endpoint === '/admin/fetch') {
-          eventType = 'admin_fetch'
-        } else if (endpoint === '/profile') {
-          eventType = req.method === 'POST' ? 'profile_update' : 'profile_view'
-        }
-      }
-
-      // 5. Handle HTTP Errors
-      if (statusCode >= 500) {
-        level = 'ERROR'
-        eventType = threatDetected ? eventType : 'server_error'
-        message = req.logContext.error || `Internal server error on ${req.method} ${endpoint}`
-      } else if (statusCode === 404 && eventType === 'http_request') {
-        eventType = 'not_found'
-        level = 'INFO'
-        message = `Resource not found: ${endpoint}`
-      }
-
-      // Build JSON event strictly conforming to CONTRACT.md
-      const logEntry = {
-        timestamp: new Date().toISOString(),
-        level: level,
-        event_type: eventType,
-        source_ip: sourceIp,
-        user: user,
-        user_id: userId,
-        user_role: userRole,
-        endpoint: endpoint,
-        method: req.method,
-        status_code: effectiveStatusCode,
-        message: message,
-        query: sanitizeData(req.query),
-        body: sanitizeData(req.body),
-        duration_ms: durationMs,
-        correlation_id: correlationId
-      }
-
-      // Attach contextual detection metadata if present
-      if (req.logContext.resource_owner !== undefined) {
-        logEntry.resource_owner = req.logContext.resource_owner
-      }
-      if (threatDetected) {
-        logEntry.threat_detected = threatDetected
-      }
-
-      emitLog(logEntry)
-    })
-
-    next()
-  }
-
-  module.exports = logger
+module.exports = logger

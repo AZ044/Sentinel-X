@@ -6,8 +6,7 @@ const db = require('./database/db')
 const seed = require('./database/seed')
 const { isAuthenticated } = require('./middleware/auth')
 const logger = require('./middleware/logger')
-const { metricsMiddleware, metricsEndpoint } = require('./routes/metrics')
-
+const { router: metricsRouter } = require('./routes/metrics')
 const authRouter = require('./routes/auth')
 const ticketsRouter = require('./routes/tickets')
 const adminRouter = require('./routes/admin')
@@ -26,10 +25,8 @@ app.set('view engine', 'ejs')
 app.set('views', path.join(__dirname, 'views'))
 
 // Prometheus HTTP Metrics Middleware (placed early to measure full latency)
-app.use(metricsMiddleware)
-
+app.use(metricsRouter)
 // Prometheus Metrics Endpoint (unauthenticated for Prometheus scraper)
-app.get('/metrics', metricsEndpoint)
 
 app.use(express.urlencoded({ extended: false }))
 app.use(express.static(path.join(__dirname, 'public')))

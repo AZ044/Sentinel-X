@@ -159,6 +159,7 @@ services:
       - ./wazuh/config/wazuh_cluster/wazuh_manager.conf:/wazuh-config-mount/etc/ossec.conf
       - ./wazuh/rules/supportdesk_rules.xml:/var/ossec/etc/rules/supportdesk_rules.xml
       - app-logs:/var/log/supportdesk:ro
+      - ./wazuh/decoders/0000-supportdesk_decoder.xml:/var/ossec/etc/decoders/0000-supportdesk_decoder.xml
     networks:
       - wazuh-net
 

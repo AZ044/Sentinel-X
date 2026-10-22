@@ -61,14 +61,8 @@ router.get('/:id/export', isAuthenticated, (req, res) => {
   const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(req.params.id)
   if (!ticket) return res.status(404).send('Not found')
 
-  if (req.logContext) {
-    req.logContext.ticket_id = ticket.id
-    req.logContext.resource_owner = ticket.created_by
-    if (Number(ticket.created_by) !== Number(req.session.userId)) {
-      req.logContext.idor_detected = true
-      req.logContext.threat_detected = 'idor'
-    }
-  }
+  // CONTRACT.md 1.4 : le logger lit le propriétaire ici et en déduit is_owner
+  res.locals.resource_owner = ticket.created_by
 
   const comments = db.prepare(
     'SELECT * FROM comments WHERE ticket_id = ? ORDER BY created_at ASC'

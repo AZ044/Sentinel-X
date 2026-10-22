@@ -1,0 +1,225 @@
+<!--
+  Règles SupportDesk -- voir CONTRACT.md section 7.
+  Plage réservée : 100000 à 100999. Champs du log lus directement par leur nom
+  (event_type, source_ip...), décodés par le décodeur supportdesk-json.
+  Exception : Wazuh range le champ JSON `user` dans le champ statique `dstuser`
+  (d'où $(dstuser) et <same_user />).
+
+  Ordre des règles enfants de 100000 : Wazuh retient le PREMIER enfant qui
+  matche. Les règles de base servant aux corrélations (auth_failure, 403, 404,
+  5xx, export) passent donc en premier, sinon un échec de login envoyé par hydra
+  serait classé 100510 (outil) et ne compterait plus pour le brute force 100110.
+-->
+<group name="supportdesk,">
+
+  <rule id="100000" level="0">
+    <decoded_as>supportdesk-json</decoded_as>
+    <location>/var/log/supportdesk/app.log</location>
+    <description>SupportDesk: generic event</description>
+  </rule>
+
+  <!-- ===== 100100 - 100199 : authentification ===== -->
+
+  <rule id="100100" level="5">
+    <if_sid>100000</if_sid>
+    <field name="event_type">^auth_failure$</field>
+    <description>SupportDesk: échec de connexion pour $(dstuser) depuis $(source_ip)</description>
+    <mitre>
+      <id>T1110.001</id>
+    </mitre>
+    <group>supportdesk_auth,authentication_failed,</group>
+  </rule>
+
+  <rule id="100110" level="10" frequency="5" timeframe="60">
+    <if_matched_sid>100100</if_matched_sid>
+    <same_field>source_ip</same_field>
+    <description>SupportDesk: brute force probable, 5 échecs de connexion en 60 s depuis $(source_ip)</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>supportdesk_auth,authentication_failures,</group>
+  </rule>
+
+  <!-- ===== 100300 - 100399 : contrôle d'accès (bases) ===== -->
+
+  <rule id="100315" level="5">
+    <if_sid>100000</if_sid>
+    <field name="event_type">^access_denied$</field>
+    <description>SupportDesk: accès refusé (403) à $(endpoint) depuis $(source_ip)</description>
+    <group>supportdesk_access,</group>
+  </rule>
+
+  <rule id="100320" level="7" frequency="3" timeframe="60">
+    <if_matched_sid>100315</if_matched_sid>
+    <same_field>source_ip</same_field>
+    <description>SupportDesk: 3 accès refusés en 60 s depuis $(source_ip), tentative d'élévation de privilèges</description>
+    <group>supportdesk_access,</group>
+  </rule>
+
+  <!-- ===== 100500 - 100599 : reconnaissance (base 404) ===== -->
+
+  <rule id="100505" level="3">
+    <if_sid>100000</if_sid>
+    <field name="event_type">^not_found$</field>
+    <description>SupportDesk: ressource introuvable $(endpoint) depuis $(source_ip)</description>
+    <group>supportdesk_recon,</group>
+  </rule>
+
+  <rule id="100500" level="8" frequency="15" timeframe="30">
+    <if_matched_sid>100505</if_matched_sid>
+    <same_field>source_ip</same_field>
+    <description>SupportDesk: scan de répertoires, 15 réponses 404 en 30 s depuis $(source_ip)</description>
+    <mitre>
+      <id>T1595.003</id>
+    </mitre>
+    <group>supportdesk_recon,</group>
+  </rule>
+
+  <!-- ===== 100900 - 100999 : erreurs et disponibilité ===== -->
+
+  <rule id="100905" level="5">
+    <if_sid>100000</if_sid>
+    <field name="event_type">^server_error$</field>
+    <description>SupportDesk: erreur serveur sur $(method) $(endpoint)</description>
+    <group>supportdesk_error,</group>
+  </rule>
+
+  <rule id="100210" level="7">
+    <if_sid>100905</if_sid>
+    <field name="endpoint">^/tickets</field>
+    <description>SupportDesk: erreur serveur sur $(endpoint), injection ayant cassé la requête possible</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>supportdesk_injection,supportdesk_error,</group>
+  </rule>
+
+  <rule id="100900" level="10" frequency="3" timeframe="60">
+    <if_matched_group>supportdesk_error</if_matched_group>
+    <same_field>source_ip</same_field>
+    <description>SupportDesk: 3 erreurs serveur en 60 s provoquées par $(source_ip)</description>
+    <group>supportdesk_error,</group>
+  </rule>
+
+  <!-- ===== 100300 - 100399 : IDOR sur l'export ===== -->
+
+  <rule id="100305" level="3">
+    <if_sid>100000</if_sid>
+    <field name="event_type">^ticket_export$</field>
+    <description>SupportDesk: export du ticket $(resource_id) par $(dstuser)</description>
+    <group>supportdesk_access,supportdesk_export,</group>
+  </rule>
+
+  <!-- Les admins peuvent exporter n'importe quel ticket (CONTRACT.md 1.4) -->
+  <rule id="100300" level="7">
+    <if_sid>100305</if_sid>
+    <field name="is_owner">^false$</field>
+    <field name="user_role">^user$</field>
+    <description>SupportDesk: IDOR, $(dstuser) exporte le ticket $(resource_id) appartenant à l'utilisateur $(resource_owner)</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>supportdesk_access,supportdesk_export,</group>
+  </rule>
+
+  <rule id="100310" level="10" frequency="10" timeframe="60">
+    <if_matched_group>supportdesk_export</if_matched_group>
+    <same_user />
+    <different_field>resource_id</different_field>
+    <description>SupportDesk: énumération de tickets, $(dstuser) exporte 10 tickets différents en 60 s</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>supportdesk_access,</group>
+  </rule>
+
+  <!-- ===== 100200 - 100299 : injection SQL ===== -->
+  <!-- query est brute (encodée) : ' = %27, espace = + / %20, = = %3d -->
+
+  <rule id="100200" level="10">
+    <if_sid>100000</if_sid>
+    <field name="event_type">^ticket_list$|^ticket_search$</field>
+    <field name="query" type="pcre2">(?i)('|%27|--|%2d%2d|union(\s|\+|%20)+(all(\s|\+|%20)+)?select|\bor(\s|\+|%20)+1(\s|\+|%20)*(=|%3d)(\s|\+|%20)*1)</field>
+    <description>SupportDesk: injection SQL dans la query de $(endpoint) depuis $(source_ip)</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>supportdesk_injection,attack,sql_injection,</group>
+  </rule>
+
+  <rule id="100201" level="10">
+    <if_sid>100000</if_sid>
+    <field name="event_type">^ticket_list$|^ticket_search$</field>
+    <field name="body" type="pcre2">(?i)('|--|union\s+(all\s+)?select|\bor\s+1\s*=\s*1)</field>
+    <description>SupportDesk: injection SQL dans le body de $(endpoint) depuis $(source_ip)</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>supportdesk_injection,attack,sql_injection,</group>
+  </rule>
+
+  <!-- ===== 100400 - 100499 : fichiers et requêtes serveur ===== -->
+
+  <rule id="100400" level="10">
+    <if_sid>100000</if_sid>
+    <field name="event_type">^kb_view$</field>
+    <field name="query" type="pcre2">(?i)(\.\.|%2e|%252e)</field>
+    <description>SupportDesk: path traversal sur /kb/view ($(query)) depuis $(source_ip)</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>supportdesk_injection,attack,</group>
+  </rule>
+
+  <rule id="100410" level="12">
+    <if_sid>100000</if_sid>
+    <field name="event_type">^admin_fetch$</field>
+    <field name="body" type="pcre2">(?i)(localhost|127\.0\.0\.1|169\.254\.)</field>
+    <description>SupportDesk: SSRF, /admin/fetch cible une adresse interne depuis $(source_ip)</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>supportdesk_injection,attack,</group>
+  </rule>
+
+  <!-- ===== 100500 - 100599 : reconnaissance ===== -->
+
+  <rule id="100510" level="8">
+    <if_sid>100000</if_sid>
+    <field name="user_agent" type="pcre2">(?i)(sqlmap|hydra|gobuster|ffuf|nikto)</field>
+    <description>SupportDesk: outil d'attaque détecté ($(user_agent)) depuis $(source_ip)</description>
+    <mitre>
+      <id>T1595</id>
+    </mitre>
+    <group>supportdesk_recon,</group>
+  </rule>
+
+  <rule id="100530" level="7">
+    <if_sid>100000</if_sid>
+    <field name="input_truncated">^true$</field>
+    <description>SupportDesk: entrée tronquée sur $(endpoint), payload volumineux (évasion par remplissage possible)</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>supportdesk_recon,</group>
+  </rule>
+
+  <!-- Bonus : rotation de X-Forwarded-For (source_ip falsifiée, remote_addr réel).
+       100525 sert de compteur : Wazuh ne garde pas les événements de niveau 0
+       pour la corrélation, donc 100520 ne peut pas s'appuyer sur 100000. -->
+  <rule id="100525" level="3">
+    <if_sid>100000</if_sid>
+    <field name="x_forwarded_for">\.+</field>
+    <description>SupportDesk: requête avec X-Forwarded-For ($(x_forwarded_for)) depuis $(remote_addr)</description>
+    <group>supportdesk_recon,</group>
+  </rule>
+
+  <rule id="100520" level="8" frequency="5" timeframe="60">
+    <if_matched_sid>100525</if_matched_sid>
+    <same_field>remote_addr</same_field>
+    <different_field>source_ip</different_field>
+    <description>SupportDesk: rotation de X-Forwarded-For, 5 source_ip différentes pour $(remote_addr) en 60 s</description>
+    <group>supportdesk_recon,</group>
+  </rule>
+
+</group>

@@ -1,0 +1,4 @@
+<decoder name="supportdesk-json">
+  <prematch type="pcre2">^\{"timestamp":"[^"]*","level":"(INFO|WARN|ERROR)","event_type":"</prematch>
+  <plugin_decoder>JSON_Decoder</plugin_decoder>
+</decoder>

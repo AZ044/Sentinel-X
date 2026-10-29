@@ -5,10 +5,15 @@
   Exception : Wazuh range le champ JSON `user` dans le champ statique `dstuser`
   (d'où $(dstuser) et <same_user />).
 
-  Ordre des règles enfants de 100000 : Wazuh retient le PREMIER enfant qui
-  matche. Les règles de base servant aux corrélations (auth_failure, 403, 404,
-  5xx, export) passent donc en premier, sinon un échec de login envoyé par hydra
-  serait classé 100510 (outil) et ne compterait plus pour le brute force 100110.
+  Un événement ne produit QU'UNE alerte : parmi les enfants de 100000 qui
+  matchent, Wazuh retient celle de PLUS HAUT niveau (vérifié au dry-run, et non
+  l'ordre du fichier). La règle outil 100510 (level 8) écraserait donc un
+  auth_failure (100100, level 5) ou un not_found (100505, level 3) envoyé par
+  hydra/gobuster, ce qui priverait les corrélations brute force (100110) et scan
+  (100500) de leurs événements de base. 100510 exclut donc par negate les
+  event_type qui alimentent une corrélation : pour ceux-là, la famille dédiée
+  prend le relais (et l'outil reste visible dans data.user_agent). Une injection
+  SQL (100201, level 10) l'emporte de toute façon sur 100510.
 -->
 <group name="supportdesk,">
 
@@ -186,7 +191,11 @@
 
   <rule id="100510" level="8">
     <if_sid>100000</if_sid>
-    <field name="user_agent" type="pcre2">(?i)(sqlmap|hydra|gobuster|ffuf|nikto)</field>
+    <field name="user_agent" type="pcre2">(?i)(sqlmap|hydra|gobuster|ffuf|nikto|nmap|dirb|wfuzz|masscan)</field>
+    <!-- N'écrase pas les event_type qui alimentent une corrélation (voir en-tête) :
+         ils sont traités par 100100/100500/100320/100900/100300. L'outil reste
+         visible dans data.user_agent de l'alerte de ces familles. -->
+    <field name="event_type" negate="yes" type="pcre2">^(auth_failure|not_found|access_denied|server_error|ticket_export)$</field>
     <description>SupportDesk: outil d'attaque détecté ($(user_agent)) depuis $(source_ip)</description>
     <mitre>
       <id>T1595</id>

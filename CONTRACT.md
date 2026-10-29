@@ -1,9 +1,9 @@
 # CONTRACT.md
 
 - Version : 1.0
-- Date : 2026-10-21
+- Date : 2026-10-29
 - Auteurs : Hugo
-- Statut : à valider 
+- Statut : validé par l'équipe (voir 8.4)
 
 >Ce document donne une vision globale des décisions techniques prises pour l'application web et son infrastructure. Il permet à l'équipe de se mettre d'accord et de se baser sur les mêmes choix pour travailler en parallèle.
 
@@ -77,7 +77,7 @@ Un événement a **un seul** `event_type`. Si plusieurs s'appliquent, on garde l
 - `WARN` : comportement suspect ou refusé (échec de login, 403, 404).
 - `ERROR` : erreur serveur (5xx).
 
-### 1.4 Décisions à valider
+### 1.4 Décisions validées
 
 - **Échec de login** : le serveur répond 302 dans les deux cas (succès et échec). Seul `event_type` distingue les deux, jamais `status_code`. La route `/login` signale le résultat (par exemple `res.locals.event_type = 'auth_failure'`), car le middleware seul ne le sait pas.
 - **Secrets masqués** : dans `body`, la valeur de toute clé dont le nom est `password`, `new_password`, `current_password`, `confirm_password`, `token`, `csrf` ou `_csrf` (comparaison insensible à la casse) est remplacée par `"***"` avant écriture. Aucun mot de passe n'apparaît dans les logs. Les en-têtes `Cookie` et `Authorization` ne sont **jamais** journalisés (voir 1.6).
@@ -92,30 +92,30 @@ Un événement a **un seul** `event_type`. Si plusieurs s'appliquent, on garde l
 
 ### 1.5 Exemples
 
-> Ces exemples illustrent le schéma. Avant la validation finale, ils doivent être remplacés par des lignes **réellement émises** par l'application (voir section 9).
+> Lignes **réellement émises** par l'application (copiées depuis `app.log` le 2026-10-22, non retouchées). Dans Docker, les IP apparaissent au format IPv6 mappé (`::ffff:172.18.0.1`).
 
 Échec de connexion :
 
 ```json
-{"timestamp":"2026-10-20T12:00:00.123Z","level":"WARN","event_type":"auth_failure","request_id":"3f2b8c1e-5d4a-4b7e-9c1a-0e2f6a8d1b34","source_ip":"172.18.0.1","remote_addr":"172.18.0.1","method":"POST","endpoint":"/login","status_code":302,"duration_ms":3.1,"user":"admin@supportdesk.local","body":"{\"email\":\"admin@supportdesk.local\",\"password\":\"***\"}","user_agent":"curl/8.5.0","content_type":"application/x-www-form-urlencoded","host":"localhost:3000","message":"login failed"}
+{"timestamp":"2026-10-22T10:10:15.240Z","level":"WARN","event_type":"auth_failure","request_id":"ed95d5d1-6ff0-4996-acd1-132c9b21f8fb","source_ip":"::ffff:172.18.0.1","remote_addr":"::ffff:172.18.0.1","method":"POST","endpoint":"/login","status_code":302,"duration_ms":0.7,"message":"Authentication failed for user: admin@supportdesk.local","user":"admin@supportdesk.local","user_agent":"curl/8.22.0","content_type":"application/x-www-form-urlencoded","host":"localhost:3000","body":"{\"email\":\"admin@supportdesk.local\",\"password\":\"***\"}"}
 ```
 
 Export du ticket d'un autre utilisateur (IDOR : `jdupont`, id 2, exporte le ticket 3 créé par l'utilisateur 3) :
 
 ```json
-{"timestamp":"2026-10-20T12:05:41.870Z","level":"INFO","event_type":"ticket_export","request_id":"9a7c4e20-1b3d-4f6a-8e52-7d0c9b1a2f45","source_ip":"172.18.0.1","remote_addr":"172.18.0.1","method":"GET","endpoint":"/tickets/3/export","status_code":200,"duration_ms":4.8,"user":"jdupont","user_id":2,"user_role":"user","resource_id":3,"resource_owner":3,"is_owner":false,"user_agent":"curl/8.5.0","host":"localhost:3000","message":"ticket exported"}
+{"timestamp":"2026-10-22T10:05:09.165Z","level":"INFO","event_type":"ticket_export","request_id":"f2322370-78e4-4afa-b17d-2406dc5346c8","source_ip":"10.5.0.1","remote_addr":"::ffff:172.18.0.1","method":"GET","endpoint":"/tickets/3/export","status_code":200,"duration_ms":1.2,"message":"GET /tickets/:id/export -> 200","user":"jdupont","user_id":2,"user_role":"user","resource_id":3,"resource_owner":3,"is_owner":false,"user_agent":"curl/8.22.0","x_forwarded_for":"10.5.0.1","host":"localhost:3000"}
 ```
 
 Injection SQL sur la recherche :
 
 ```json
-{"timestamp":"2026-10-20T12:09:02.004Z","level":"INFO","event_type":"ticket_search","request_id":"c1d84f7b-6e2a-4a09-b3f1-5a8e7c2d9e60","source_ip":"172.18.0.1","remote_addr":"172.18.0.1","method":"POST","endpoint":"/tickets/search","status_code":200,"duration_ms":6.2,"user":"jdupont","user_id":2,"user_role":"user","body":"{\"search\":\"' OR 1=1--\"}","user_agent":"sqlmap/1.8","content_type":"application/x-www-form-urlencoded","host":"localhost:3000","message":"ticket search"}
+{"timestamp":"2026-10-22T10:03:29.370Z","level":"INFO","event_type":"ticket_search","request_id":"f6ca1ea6-e6dd-4f0d-982d-4b4183680431","source_ip":"10.4.0.1","remote_addr":"::ffff:172.18.0.1","method":"POST","endpoint":"/tickets/search","status_code":200,"duration_ms":1.9,"message":"POST /tickets/search -> 200","user":"jdupont","user_id":2,"user_role":"user","user_agent":"curl/8.22.0","x_forwarded_for":"10.4.0.1","content_type":"application/x-www-form-urlencoded","host":"localhost:3000","body":"{\"search\":\"' OR 1=1--\"}"}
 ```
 
-Path traversal avec adresse IP falsifiée :
+Path traversal avec adresse IP falsifiée (`source_ip` suit `X-Forwarded-For`, `remote_addr` donne la vraie connexion) :
 
 ```json
-{"timestamp":"2026-10-20T12:12:15.311Z","level":"INFO","event_type":"kb_view","request_id":"5e0b7a93-2c4d-4f81-a6d7-1b9c3e8f4a52","source_ip":"203.0.113.42","remote_addr":"172.18.0.1","method":"GET","endpoint":"/kb/view","status_code":200,"duration_ms":2.7,"user":"jdupont","user_id":2,"user_role":"user","query":"doc=..%2f..%2fetc%2fpasswd","x_forwarded_for":"203.0.113.42","user_agent":"curl/8.5.0","host":"localhost:3000","message":"kb document viewed"}
+{"timestamp":"2026-10-22T10:03:29.514Z","level":"INFO","event_type":"kb_view","request_id":"c31f4299-6875-43fe-ab28-2c8c00d4eb39","source_ip":"10.6.0.1","remote_addr":"::ffff:172.18.0.1","method":"GET","endpoint":"/kb/view","status_code":200,"duration_ms":2.7,"message":"GET /kb/view -> 200","user":"jdupont","user_id":2,"user_role":"user","user_agent":"curl/8.22.0","x_forwarded_for":"10.6.0.1","host":"localhost:3000","query":"doc=..%2f..%2fpackage.json"}
 ```
 
 ### 1.6 Entrées utilisateur capturées
@@ -327,19 +327,35 @@ Une fois les trois tags testés ensemble, **on ne les change plus** jusqu'à la 
 ├── .env.example                # versionné, valeurs factices
 ├── .env                        # NON versionné
 ├── supportdesk/                # application (code fourni, instrumenté)
-├── monitoring/
-│   ├── prometheus/prometheus.yml
-│   └── grafana/                # datasource + dashboard versionnés
+├── prometheus/prometheus.yml
+├── grafana/
+│   ├── provisioning/           # datasource + provider de dashboards (auto-chargés)
+│   └── dashboards/             # supportdesk-overview.json
 ├── wazuh/
 │   ├── config/                 # ossec.conf du manager, certificats (non versionnés)
-│   ├── rules/supportdesk_rules.xml
-│   └── tests/samples/          # lignes de log réelles rejouées dans wazuh-logtest
-├── attacks/                    # Attack Plans et runbooks
-├── tests/                      # tests fonctionnels et non fonctionnels
-│   └── check_log_contract.sh   # vérification de conformité des logs (section 9)
+│   ├── decoders/0000-supportdesk_decoder.xml
+│   └── rules/supportdesk_rules.xml
+├── attacks/                    # Attack Plans, runbooks, scénarios, dry-run
+│   ├── lib.sh                  # fonctions partagées (login, wait_alert...)
+│   ├── dry-run.sh              # validation de la chaîne (section 2.6)
+│   ├── attack-plan-0X-*.md     # plans validés avant attaque
+│   ├── scenario-0X-*.sh        # exécution reproductible
+│   └── runbooks/runbook-0X-*.md
+├── tests/
+│   ├── functional/endpoints.sh # test fonctionnel des endpoints critiques (+ couverture)
+│   ├── non-functional/         # performance.sh, security.sh, availability.sh
+│   ├── check_log_contract.sh   # conformité des logs (section 9)
+│   ├── traffic.sh              # trafic réaliste de référence
+│   └── measure-fp.sh           # mesure du taux de faux positifs
 └── docs/
-    └── log-schema.json         # JSON Schema du log (section 9)
+    ├── log-schema.json         # JSON Schema du log (section 9)
+    ├── wazuh-dashboard.md       # filtres sévérité/timeline/type/source
+    └── alert-qualification-report.md
 ```
+
+> Note : `prometheus/` et `grafana/` sont à la racine (et non sous `monitoring/`
+> comme envisagé au premier jet). Les montages du `docker-compose.yml` suivent
+> cette arborescence.
 
 Le compose de la pile Wazuh vient du dépôt officiel `wazuh-docker` (`single-node`). Il est **copié dans ce dépôt** (version figée) et fusionné dans le `docker-compose.yml` racine. Les fichiers de configuration du repo font foi : ce contrat ne les duplique pas, sauf les points repris en 2.5 et 4.4.
 
@@ -488,7 +504,8 @@ Les métriques par défaut de `prom-client` (`process_*`, `nodejs_*`) sont activ
 
 ### 7.3 Contraintes de rédaction
 
-- Le champ d'adresse s'appelle `source_ip` (nom imposé par le sujet) et non `srcip`. Les règles de corrélation utilisent donc `<same_field>source_ip</same_field>` et non `<same_source_ip />`. À confirmer au dry-run.
+- Le champ d'adresse s'appelle `source_ip` (nom imposé par le sujet) et non `srcip`. Les règles de corrélation utilisent donc `<same_field>source_ip</same_field>` et non `<same_source_ip />`. **Confirmé au dry-run 2026-10-29.**
+- **Une alerte par événement** : quand plusieurs règles enfants de 100000 matchent un même log, Wazuh ne garde que celle du **plus haut niveau** (et non l'ordre du fichier, confirmé au dry-run). Une règle « attribut » large (ex. 100510, outil d'attaque, level 8) ne doit donc pas écraser un événement de base qui alimente une corrélation (auth_failure, not_found...) : 100510 exclut ces `event_type` par `negate`. Voir l'en-tête de `wazuh/rules/supportdesk_rules.xml`.
 - Une règle Wazuh ne compare pas deux champs entre eux (d'où `is_owner`, voir 1.4).
 - Les champs `query` et `endpoint` sont **bruts** (voir 1.4) : les motifs d'attaque doivent couvrir les formes encodées (`%27`, `%2e%2e`, `%252e`, `%2f`, `+`) en plus des formes claires.
 - Les champs de la section 1 sont lus sous `data.*` dans les règles (ex. `data.event_type`). Un champ absent du log (voir règle « champ omis ») ne matche aucune condition : les règles ne doivent pas supposer sa présence.
@@ -496,7 +513,11 @@ Les métriques par défaut de `prom-client` (`process_*`, `nodejs_*`) sont activ
 
 ### 7.4 Correspondance `event_type` vers règles prévues
 
-Proposition de départ, à finaliser par la personne qui écrit les règles.
+Implémenté dans `wazuh/rules/supportdesk_rules.xml`. Chaque règle du tableau a
+été déclenchée au moins une fois sur attaque réelle (voir
+`docs/alert-qualification-report.md`). Règles de base « info » (level 3) non
+listées ici : 100305 (export), 100505 (404 isolé), 100525 (XFF présent) ; elles
+alimentent les corrélations.
 
 | ID | `event_type` / condition | seuil | level | MITRE (proposé) |
 |---|---|---|---|---|
@@ -510,12 +531,13 @@ Proposition de départ, à finaliser par la personne qui écrit les règles.
 | 100400 | `kb_view` avec `..`, `%2e` (toute casse) ou `%252e` dans `query` | 1 événement | 10 | T1190 |
 | 100410 | `admin_fetch` dont l'URL cible `localhost`, `127.0.0.1` ou `169.254.` | 1 événement | 12 | T1190 |
 | 100500 | `not_found`, même `source_ip` | 15 en 30 s | 8 | T1595.003 |
-| 100510 | `user_agent` contenant `sqlmap`, `hydra`, `gobuster`, `ffuf` ou `nikto` | 1 événement | 8 | T1595 |
+| 100510 | `user_agent` d'outil (`sqlmap`, `hydra`, `gobuster`, `ffuf`, `nikto`, `nmap`, `dirb`, `wfuzz`, `masscan`), **hors** event_type alimentant une corrélation | 1 événement | 8 | T1595 |
 | 100520 | `source_ip` différents pour un même `remote_addr` (rotation de `X-Forwarded-For`) | 5 en 60 s | 8 | bonus |
 | 100530 | `input_truncated` = `true` (payload volumineux, évasion possible par remplissage) | 1 événement | 7 | T1190 |
 | 100900 | `server_error`, même `source_ip` | 3 en 60 s | 10 | |
 
-Seuils indicatifs : ils seront ajustés avec le script de trafic réaliste pour mesurer les faux positifs.
+Seuils ajustés et validés : le trafic réaliste (`tests/traffic.sh`, 200 requêtes
+légitimes) produit **0 faux positif** à ces seuils (`docs/alert-qualification-report.md`).
 
 ## 8. Responsabilités et historique
 
@@ -544,6 +566,8 @@ Seuils indicatifs : ils seront ajustés avec le script de trafic réaliste pour 
 | 0.1 | 2026-10-19 | Hugo | premier jet |
 | 0.2 | 2026-10-20 | Hugo | schéma de logs basé sur l'application (ajout de `user_id`, `is_owner`), sections 2 à 8 complétées |
 | 0.3 | 2026-10-21 | Hugo | ajout des entrées utilisateur capturées (1.6) et des champs `x_forwarded_for`, `referer`, `content_type`, `host`, `input_truncated`; décisions sur l'encodage, la troncature, le masquage et l'injection de logs (1.4); acheminement complet des logs jusqu'à Wazuh (section 2, ajout 2.2 à 2.6); règle 100530; vérification de conformité (section 9) |
+| 1.0 | 2026-10-29 | Hugo | contrat validé par l'équipe; `docs/log-schema.json` et `tests/check_log_contract.sh` écrits; exemples 1.5 remplacés par des lignes réelles |
+| 1.1 | 2026-10-29 | Hugo | étapes 2-3 : dry-run OK, 21 règles implémentées et vérifiées sur attaque réelle, correctif 100510 (une alerte/événement, 7.3/7.4), 4 Attack Plans + runbooks, trafic réaliste + mesure FP (0 %), provisioning Grafana, doc dashboard Wazuh, rapport de qualification; structure 4.3 alignée sur le dépôt; `LOG_FILE` corrigé dans le compose |
 
 ### 8.4 Validation
 
@@ -564,7 +588,7 @@ Le contrat n'a de valeur que si l'application émet **exactement** ce qu'il déc
 | JSON Schema du log | `docs/log-schema.json` | décrit les champs, types, champs obligatoires et la liste fermée de `event_type` du tableau 1.1 et 1.2, avec `additionalProperties: false` |
 | Script de conformité | `tests/check_log_contract.sh` | lancé sur les vrais logs, échoue si une vérification ci-dessous n'est pas satisfaite |
 | Échantillons réels | `wazuh/tests/samples/*.log` | lignes **copiées depuis l'application**, rejouées dans `wazuh-logtest` |
-| Scénario de couverture | `tests/` | produit au moins une fois chaque `event_type` de la liste fermée |
+| Scénario de couverture | `tests/functional/endpoints.sh` | produit et vérifie chaque `event_type` de la liste fermée (couverture 15/15 hors `server_error`, couvert par les attaques) |
 
 ### 9.2 Vérifications automatiques
 
@@ -618,8 +642,8 @@ Le script est relancé après toute modification du logger, des règles ou de ce
 
 | vérification | statut | date |
 |---|---|---|
-| JSON Schema écrit (`docs/log-schema.json`) | à faire | |
-| Script `check_log_contract.sh` écrit | à faire | |
-| Logs réels conformes (9.3) | à faire | |
-| Exemples 1.5 remplacés par des lignes réelles | à faire | |
+| JSON Schema écrit (`docs/log-schema.json`) | fait | 2026-10-29 |
+| Script `check_log_contract.sh` écrit | fait | 2026-10-29 |
+| Logs réels conformes (9.3) | vérifications 1 à 8 OK sur les lignes du logger actuel. `tests/functional/endpoints.sh` couvre 15/15 event_type (hors `server_error`, couvert par les attaques). Restent 17 lignes de l'ancien logger dans le volume courant (`docker compose down -v` pour repartir propre avant la mesure officielle) | 2026-10-29 |
+| Exemples 1.5 remplacés par des lignes réelles | fait | 2026-10-29 |
 | Procédure 2.6 validée de bout en bout (dry-run) | à faire | |

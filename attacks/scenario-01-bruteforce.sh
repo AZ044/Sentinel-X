@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# attacks/scenario-01-bruteforce.sh -- Exécution du scénario Brute Force Authentification
 
 set -e
 
@@ -11,12 +10,17 @@ wait_app
 TARGET_URL="$TARGET_BASE/login"
 EMAIL="admin@supportdesk.local"
 ATTEMPTS=6
+ATTACKER_IP="${ATTACKER_IP:-203.0.113.10}"
 
 echo "=========================================================="
 echo "[*] Démarrage Scénario 01 : Brute Force sur $TARGET_URL"
 echo "[*] Utilisateur ciblé : $EMAIL"
 echo "[*] Nombre de tentatives : $ATTEMPTS (Seuil règle 100110 : 5 en 60s)"
+echo "[*] IP attaquante (X-Forwarded-For) : $ATTACKER_IP"
 echo "=========================================================="
+
+before="$(alert_count 100110)"
+t0=$(date +%s)
 
 for i in $(seq 1 $ATTEMPTS); do
   PASS="bad_guess_${i}_$(date +%s)"
@@ -25,6 +29,7 @@ for i in $(seq 1 $ATTEMPTS); do
   HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$TARGET_URL" \
     -H "Content-Type: application/x-www-form-urlencoded" \
     -H "User-Agent: Mozilla/5.0 (Hydra-Simulated-Test/1.0)" \
+    -H "X-Forwarded-For: $ATTACKER_IP" \
     --data-urlencode "email=$EMAIL" \
     --data-urlencode "password=$PASS")
     
@@ -34,7 +39,9 @@ done
 
 echo ""
 echo "[*] Tentatives terminées. Vérification de l'alerte de corrélation 100110..."
-check_wazuh_alert "100110" 8 || true
+wait_alert 100110 "$((before + 1))" 30 || exit 1
+show_alert 100110
+echo "    -> dwell time (lancement → alerte 100110) : $(( $(date +%s) - t0 )) s"
 
 echo "[+] Scénario 01 terminé."
 

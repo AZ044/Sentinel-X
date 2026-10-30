@@ -1,10 +1,71 @@
-#!/usr/bin/env bash
-# attacks/lib.sh -- Fonctions d'aide partagées pour les attaques et tests
 
-TARGET_BASE="${TARGET_BASE:-http://localhost:3000}"
+set -uo pipefail
+
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+BASE_URL="${BASE_URL:-http://localhost:3000}"
+TARGET_BASE="${TARGET_BASE:-$BASE_URL}"
 WAZUH_MANAGER_CONTAINER="${WAZUH_MANAGER_CONTAINER:-$(docker ps --filter "name=wazuh.manager" --format "{{.Names}}" | head -n 1)}"
+MANAGER="${MANAGER:-${WAZUH_MANAGER_CONTAINER:-b-spe-322-nce-3-1-sentinelx-4-wazuh.manager-1}}"
+ALERTS_FILE="/var/ossec/logs/alerts/alerts.json"
 
-# Attendre que l'application réponde
+ADMIN_EMAIL="${ADMIN_EMAIL:-admin@supportdesk.local}"
+ADMIN_PASS="${ADMIN_PASS:-Admin_123}"
+USER_EMAIL="${USER_EMAIL:-jdupont@supportdesk.local}"
+USER_PASS="${USER_PASS:-User_123}"
+
+c_blue() { printf '\033[1;34m%s\033[0m\n' "$*"; }
+c_green() { printf '\033[1;32m%s\033[0m\n' "$*"; }
+c_red() { printf '\033[1;31m%s\033[0m\n' "$*"; }
+
+step() { c_blue "### $*"; }
+
+login() {
+  local jar="$1" email="$2" pass="$3" ua="${4:-Mozilla/5.0}" xff="${5:-}"
+  local hdr=()
+  [ -n "$xff" ] && hdr+=(-H "X-Forwarded-For: $xff")
+  curl -sS -c "$jar" -b "$jar" -o /dev/null \
+    -A "$ua" "${hdr[@]}" \
+    --data-urlencode "email=$email" \
+    --data-urlencode "password=$pass" \
+    "$BASE_URL/login"
+}
+
+req_get() {
+  local jar="$1" path="$2" ua="${3:-Mozilla/5.0}" xff="${4:-}"
+  local hdr=()
+  [ -n "$xff" ] && hdr+=(-H "X-Forwarded-For: $xff")
+  curl -sS -b "$jar" -o /dev/null -w '%{http_code}' \
+    -A "$ua" "${hdr[@]}" "$BASE_URL$path"
+}
+
+alert_count() {
+  local n
+  n="$(docker exec "$MANAGER" sh -c \
+    "grep -c '\"id\":\"$1\"' $ALERTS_FILE 2>/dev/null || true" | tr -dc '0-9')"
+  echo "${n:-0}"
+}
+
+wait_alert() {
+  local rule="$1" min="${2:-1}" timeout="${3:-30}" n=0 t
+  for t in $(seq 0 "$timeout"); do
+    n="$(alert_count "$rule")"
+    if [ "$n" -ge "$min" ]; then
+      c_green "  → règle $rule : $n alerte(s), seuil atteint en $t s"
+      return 0
+    fi
+    sleep 1
+  done
+  c_red "  → règle $rule : $n alerte(s), attendu >= $min après $timeout s"
+  return 1
+}
+
+show_alert() {
+  docker exec "$MANAGER" sh -c \
+    "grep '\"id\":\"$1\"' $ALERTS_FILE 2>/dev/null | tail -n 1" \
+    | python3 "$LIB_DIR/show_alert.py"
+}
+
 wait_app() {
   local retries=15
   while [ $retries -gt 0 ]; do
@@ -18,7 +79,6 @@ wait_app() {
   return 1
 }
 
-# Connexion et récupération de cookie
 login_user() {
   local email="$1"
   local password="$2"
@@ -30,7 +90,6 @@ login_user() {
     --data-urlencode "password=$password" > /dev/null
 }
 
-# Vérifier la présence d'une alerte dans Wazuh
 check_wazuh_alert() {
   local rule_id="$1"
   local wait_seconds="${2:-10}"

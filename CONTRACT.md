@@ -1,7 +1,7 @@
 # CONTRACT.md
 
-- Version : 1.0
-- Date : 2026-10-29
+- Version : 1.2
+- Date : 2026-11-01
 - Auteurs : Hugo
 - Statut : validé par l'équipe (voir 8.4)
 
@@ -159,14 +159,14 @@ Les noms exacts des paramètres sont ceux du code de l'application. En cas d'éc
 
 | élément | décision |
 |---|---|
-| Chemin dans le conteneur | `/var/log/supportdesk/app.log` (identique dans `supportdesk` et dans `wazuh-manager`) |
+| Chemin dans le conteneur | `/var/log/supportdesk/app.log` (identique dans `supportdesk` et dans `wazuh.manager`) |
 | Variable d'environnement | `LOG_FILE` (lue par `supportdesk`, voir section 5) |
 | Format | une ligne JSON par événement, schéma de la section 1, encodage UTF-8, saut de ligne `\n` à la fin de chaque ligne |
 | Contenu du fichier | **uniquement** des lignes JSON, chacune commençant par `{`. Aucun préfixe, aucune trace d'erreur, aucun message de démarrage |
 | Création | le logger crée `/var/log/supportdesk/` s'il n'existe pas (`mkdirSync` récursif, mode `0755`) et crée `app.log` vide (mode `0644`) **au démarrage de l'application**, avant la première requête |
 | Propriétaire | l'utilisateur de l'application (`node`). Le `Dockerfile` fait un `chown` du dossier si besoin |
 | Sortie standard | chaque événement est aussi écrit sur stdout, pour `docker logs`. Les traces d'erreur et messages de démarrage vont **uniquement** sur stdout ou stderr, jamais dans `app.log` |
-| Volume partagé | volume Docker nommé `app-logs` : monté en **écriture** dans `supportdesk`, en **lecture seule** dans `wazuh-manager` |
+| Volume partagé | volume Docker nommé `app-logs` : monté en **écriture** dans `supportdesk`, en **lecture seule** dans `wazuh.manager` |
 | Rotation | **aucune**. Pour repartir de zéro : `docker compose down -v`. Ne jamais supprimer ni tronquer `app.log` pendant que Wazuh tourne |
 
 ### 2.2 Chaîne d'acheminement
@@ -174,13 +174,13 @@ Les noms exacts des paramètres sont ceux du code de l'application. En cas d'éc
 ```
 supportdesk écrit /var/log/supportdesk/app.log
   → volume Docker app-logs (rw côté app, ro côté manager)
-  → wazuh-manager : logcollector (<localfile>, log_format json)
+  → wazuh.manager : logcollector (<localfile>, log_format json)
   → décodeur JSON natif (champs sous data.*)
   → règle de base 100000 (decoded_as json + location app.log)
   → règles filles 100100 à 100999
   → /var/ossec/logs/alerts/alerts.json
-  → wazuh-indexer
-  → wazuh-dashboard
+  → wazuh.indexer
+  → wazuh.dashboard
 ```
 
 ### 2.3 Décisions d'acheminement
@@ -190,7 +190,7 @@ supportdesk écrit /var/log/supportdesk/app.log
 - **Le bloc `<localfile>` arrive dans `ossec.conf` par montage du fichier de configuration complet du manager**, versionné dans le dépôt (`wazuh/config/wazuh_cluster/wazuh_manager.conf`, chemin du compose officiel à confirmer). On ne modifie pas `ossec.conf` à la main dans le conteneur, car la modification serait perdue à la recréation.
 - **Les règles arrivent par montage** de `wazuh/rules/supportdesk_rules.xml` vers `/var/ossec/etc/rules/supportdesk_rules.xml` dans le manager.
 - **Lecture seule** : le manager ne peut pas modifier `app.log`. Le volume est monté en `:ro`.
-- **Redémarrage** : toute modification de `ossec.conf` ou des règles demande un redémarrage du manager (`docker compose restart wazuh-manager`). `wazuh-logtest` permet de tester une règle avant.
+- **Redémarrage** : toute modification de `ossec.conf` ou des règles demande un redémarrage du manager (`docker compose restart wazuh.manager`). `wazuh-logtest` permet de tester une règle avant.
 - **Un seul format sur ce fichier** : si une ligne n'est pas du JSON valide, le décodeur JSON échoue pour cette ligne et aucune règle ne se déclenche, **sans erreur visible**. D'où la contrainte « uniquement des lignes JSON » en 2.1 et la vérification automatique en section 9.
 - **Démarrage tardif du manager** : à vérifier au dry-run si les lignes écrites avant le démarrage du logcollector sont relues. Par prudence, les scénarios de test se lancent **après** que le manager est `healthy`.
 
@@ -218,7 +218,7 @@ services:
     volumes:
       - app-logs:/var/log/supportdesk
 
-  wazuh-manager:
+  wazuh.manager:
     volumes:
       - app-logs:/var/log/supportdesk:ro
       - ./wazuh/rules/supportdesk_rules.xml:/var/ossec/etc/rules/supportdesk_rules.xml
@@ -237,18 +237,18 @@ volumes:
 docker compose exec supportdesk tail -n 3 /var/log/supportdesk/app.log
 
 # 2. Le manager voit le même fichier (volume partagé)
-docker compose exec wazuh-manager tail -n 3 /var/log/supportdesk/app.log
+docker compose exec wazuh.manager tail -n 3 /var/log/supportdesk/app.log
 
 # 3. Le logcollector a pris le fichier en charge
-docker compose exec wazuh-manager grep -i supportdesk /var/ossec/logs/ossec.log
+docker compose exec wazuh.manager grep -i supportdesk /var/ossec/logs/ossec.log
 
 # 4. Une vraie ligne est décodée et déclenche la bonne règle
-docker compose exec -it wazuh-manager /var/ossec/bin/wazuh-logtest
+docker compose exec -it wazuh.manager /var/ossec/bin/wazuh-logtest
 #    (coller une ligne de wazuh/tests/samples/, vérifier phase 2 : champs data.*,
 #     phase 3 : rule.id attendu)
 
 # 5. L'alerte est produite
-docker compose exec wazuh-manager grep '"id":"100100"' /var/ossec/logs/alerts/alerts.json
+docker compose exec wazuh.manager grep '"id":"100100"' /var/ossec/logs/alerts/alerts.json
 ```
 
 Résultat attendu à l'étape 5 : une alerte avec `rule.id`, `rule.level` et `data.event_type` conformes à la section 7.4. L'alerte doit aussi apparaître dans le dashboard Wazuh.
@@ -261,9 +261,9 @@ Résultat attendu à l'étape 5 : une alerte avec `rule.id`, `rule.level` et `da
 | `prometheus` | `prom/prometheus:${PROMETHEUS_VERSION}` | 9090 | 9090 | `app-net`, `monitoring-net` |
 | `grafana` | `grafana/grafana-oss:${GRAFANA_VERSION}` | 3000 | **3001** | `monitoring-net` |
 | `wazuh-certs-generator` | `wazuh/wazuh-certs-generator:0.0.4` | aucun | aucun | aucun (conteneur éphémère) |
-| `wazuh-indexer` | `wazuh/wazuh-indexer:${WAZUH_VERSION}` | 9200 | 9200 | `wazuh-net` |
-| `wazuh-manager` | `wazuh/wazuh-manager:${WAZUH_VERSION}` | 1514, 1515, 55000 | 1514, 1515, 55000 | `wazuh-net` |
-| `wazuh-dashboard` | `wazuh/wazuh-dashboard:${WAZUH_VERSION}` | 5601 | 443 | `wazuh-net` |
+| `wazuh.indexer` | `wazuh/wazuh-indexer:${WAZUH_VERSION}` | 9200 | 9200 | `wazuh-net` |
+| `wazuh.manager` | `wazuh/wazuh-manager:${WAZUH_VERSION}` | 1514, 1515, 55000 | 1514, 1515, 55000 | `wazuh-net` |
+| `wazuh.dashboard` | `wazuh/wazuh-dashboard:${WAZUH_VERSION}` | 5601 | 443 | `wazuh-net` |
 
 > Les ports et noms de services Wazuh sont ceux du compose officiel `single-node`. À recopier depuis le fichier réellement utilisé, et à corriger ici s'ils diffèrent.
 
@@ -275,7 +275,7 @@ Ports à libérer sur l'hôte : 3000, 3001, 9090, 443, 9200, 55000, 1514, 1515.
 |---|---|---|
 | `app-net` | `supportdesk`, `prometheus` | Prometheus scrape `supportdesk:3000` |
 | `monitoring-net` | `prometheus`, `grafana` | Grafana interroge `prometheus:9090` |
-| `wazuh-net` | `wazuh-indexer`, `wazuh-manager`, `wazuh-dashboard` | communication interne de la pile Wazuh |
+| `wazuh-net` | `wazuh.indexer`, `wazuh.manager`, `wazuh.dashboard` | communication interne de la pile Wazuh |
 
 Wazuh lit les logs de l'application par le **volume partagé** (section 2), pas par le réseau. Les services se joignent par leur **nom de service** (ex. `supportdesk:3000`), jamais par `localhost`.
 
@@ -334,7 +334,9 @@ Une fois les trois tags testés ensemble, **on ne les change plus** jusqu'à la 
 ├── wazuh/
 │   ├── config/                 # ossec.conf du manager, certificats (non versionnés)
 │   ├── decoders/0000-supportdesk_decoder.xml
-│   └── rules/supportdesk_rules.xml
+│   ├── rules/supportdesk_rules.xml
+│   ├── dashboard/              # saved objects du dashboard Wazuh + import.sh
+│   └── tests/samples/          # données d'entraînement par famille d'attaque (section 9)
 ├── attacks/                    # Attack Plans, runbooks, scénarios, dry-run
 │   ├── lib.sh                  # fonctions partagées (login, wait_alert...)
 │   ├── dry-run.sh              # validation de la chaîne (section 2.6)
@@ -345,6 +347,7 @@ Une fois les trois tags testés ensemble, **on ne les change plus** jusqu'à la 
 │   ├── functional/endpoints.sh # test fonctionnel des endpoints critiques (+ couverture)
 │   ├── non-functional/         # performance.sh, security.sh, availability.sh
 │   ├── check_log_contract.sh   # conformité des logs (section 9)
+│   ├── wazuh-rules.sh          # rejoue wazuh/tests/samples/ dans wazuh-logtest
 │   ├── traffic.sh              # trafic réaliste de référence
 │   └── measure-fp.sh           # mesure du taux de faux positifs
 └── docs/
@@ -384,7 +387,7 @@ La cible est le **nom du service** (`supportdesk`), car `localhost` désignerait
 
 | volume | contenu | monté dans |
 |---|---|---|
-| `app-logs` | `app.log` | `supportdesk` (rw), `wazuh-manager` (ro) |
+| `app-logs` | `app.log` | `supportdesk` (rw), `wazuh.manager` (ro) |
 | `prometheus-data` | base de séries temporelles | `prometheus` |
 | `grafana-data` | base interne de Grafana | `grafana` |
 | volumes Wazuh | données de l'indexer et du manager | ceux définis par le compose officiel |
@@ -392,9 +395,9 @@ La cible est le **nom du service** (`supportdesk`), car `localhost` désignerait
 ### 4.6 Ordre de démarrage et healthchecks
 
 - Certificats Wazuh : générés **une seule fois** avant le premier démarrage.
-- Wazuh : `wazuh-indexer` puis `wazuh-manager` puis `wazuh-dashboard`.
+- Wazuh : `wazuh.indexer` puis `wazuh.manager` puis `wazuh.dashboard`.
 - Monitoring : `supportdesk` puis `prometheus` puis `grafana`.
-- Logs : `supportdesk` doit avoir créé `app.log` avant que le manager ne démarre son logcollector. `wazuh-manager` dépend donc aussi de `supportdesk` (`condition: service_healthy`).
+- Logs : `supportdesk` doit avoir créé `app.log` avant que le manager ne démarre son logcollector. `wazuh.manager` dépend donc aussi de `supportdesk` (`condition: service_healthy`).
 - Healthchecks prévus : `supportdesk` (requête sur `/metrics`), `prometheus` (`/-/healthy`), `grafana` (`/api/health`). Pour Wazuh, ceux du compose officiel s'il y en a. Les `depends_on` utilisent `condition: service_healthy` quand un healthcheck existe.
 
 ### 4.7 Démarrage
@@ -536,8 +539,8 @@ alimentent les corrélations.
 | 100530 | `input_truncated` = `true` (payload volumineux, évasion possible par remplissage) | 1 événement | 7 | T1190 |
 | 100900 | `server_error`, même `source_ip` | 3 en 60 s | 10 | |
 
-Seuils ajustés et validés : le trafic réaliste (`tests/traffic.sh`, 200 requêtes
-légitimes) produit **0 faux positif** à ces seuils (`docs/alert-qualification-report.md`).
+Seuils ajustés et validés : le trafic réaliste (`tests/traffic.sh`, 509 requêtes
+légitimes sur 10 min) produit **0 faux positif** à ces seuils (`docs/alert-qualification-report.md`).
 
 ## 8. Responsabilités et historique
 
@@ -568,6 +571,7 @@ légitimes) produit **0 faux positif** à ces seuils (`docs/alert-qualification-
 | 0.3 | 2026-10-21 | Hugo | ajout des entrées utilisateur capturées (1.6) et des champs `x_forwarded_for`, `referer`, `content_type`, `host`, `input_truncated`; décisions sur l'encodage, la troncature, le masquage et l'injection de logs (1.4); acheminement complet des logs jusqu'à Wazuh (section 2, ajout 2.2 à 2.6); règle 100530; vérification de conformité (section 9) |
 | 1.0 | 2026-10-29 | Hugo | contrat validé par l'équipe; `docs/log-schema.json` et `tests/check_log_contract.sh` écrits; exemples 1.5 remplacés par des lignes réelles |
 | 1.1 | 2026-10-29 | Hugo | étapes 2-3 : dry-run OK, 21 règles implémentées et vérifiées sur attaque réelle, correctif 100510 (une alerte/événement, 7.3/7.4), 4 Attack Plans + runbooks, trafic réaliste + mesure FP (0 %), provisioning Grafana, doc dashboard Wazuh, rapport de qualification; structure 4.3 alignée sur le dépôt; `LOG_FILE` corrigé dans le compose |
+| 1.2 | 2026-11-01 | Hugo | `LOG_FILE` réellement appliqué dans le compose; noms de services alignés sur le compose (`wazuh.manager`, `wazuh.indexer`, `wazuh.dashboard`); échantillons d'entraînement `wazuh/tests/samples/` + `tests/wazuh-rules.sh` (9.1); dashboard Wazuh versionné (`wazuh/dashboard/`); mesure officielle des faux positifs sur 10 min (0/509); `.env.example` seul modèle (suppression de `.env.exemple`), `node_modules` retiré du dépôt |
 
 ### 8.4 Validation
 
@@ -587,7 +591,7 @@ Le contrat n'a de valeur que si l'application émet **exactement** ce qu'il déc
 |---|---|---|
 | JSON Schema du log | `docs/log-schema.json` | décrit les champs, types, champs obligatoires et la liste fermée de `event_type` du tableau 1.1 et 1.2, avec `additionalProperties: false` |
 | Script de conformité | `tests/check_log_contract.sh` | lancé sur les vrais logs, échoue si une vérification ci-dessous n'est pas satisfaite |
-| Échantillons réels | `wazuh/tests/samples/*.log` | lignes **copiées depuis l'application**, rejouées dans `wazuh-logtest` |
+| Échantillons | `wazuh/tests/samples/*.log` | données d'entraînement au format exact de l'application (conformes au JSON Schema), une famille par fichier (authentification, attaques web, scan, énumération, erreurs, trafic normal), avec les règles attendues en en-tête (`# expect:` / `# max-level:`). Rejouées dans `wazuh-logtest` par `tests/wazuh-rules.sh` |
 | Scénario de couverture | `tests/functional/endpoints.sh` | produit et vérifie chaque `event_type` de la liste fermée (couverture 15/15 hors `server_error`, couvert par les attaques) |
 
 ### 9.2 Vérifications automatiques
@@ -646,4 +650,5 @@ Le script est relancé après toute modification du logger, des règles ou de ce
 | Script `check_log_contract.sh` écrit | fait | 2026-10-29 |
 | Logs réels conformes (9.3) | vérifications 1 à 8 OK sur les lignes du logger actuel. `tests/functional/endpoints.sh` couvre 15/15 event_type (hors `server_error`, couvert par les attaques). Restent 17 lignes de l'ancien logger dans le volume courant (`docker compose down -v` pour repartir propre avant la mesure officielle) | 2026-10-29 |
 | Exemples 1.5 remplacés par des lignes réelles | fait | 2026-10-29 |
-| Procédure 2.6 validée de bout en bout (dry-run) | à faire | |
+| Échantillons `wazuh/tests/samples/` rejoués dans `wazuh-logtest` (9.3) | `tests/wazuh-rules.sh` : 20/20 PASS, les 20 règles de détection déclenchées, aucune alerte >= 5 sur `normal.log`; échantillons conformes (`check_log_contract.sh -f`) | 2026-11-01 |
+| Procédure 2.6 validée de bout en bout (dry-run) | `attacks/dry-run.sh` réussi : log reçu, `event_type` décodé, règles 100110, 100500, 100201 déclenchées | 2026-11-01 |

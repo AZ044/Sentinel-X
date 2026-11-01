@@ -7,7 +7,7 @@ services:
     environment:
       - SESSION_SECRET=${SESSION_SECRET:?SESSION_SECRET manquant dans .env}
       - PORT=3000
-      - LOG_FILE_PATH=/var/log/supportdesk/app.log
+      - LOG_FILE=/var/log/supportdesk/app.log
       - LOG_METRICS_ENDPOINT=false
       - NODE_ENV=production
     volumes:

@@ -1,6 +1,6 @@
 # Rapport de qualification des alertes
 
-- Date : 2026-10-29
+- Date : 2026-11-01 (mesure officielle des faux positifs), 2026-10-29 (scénarios)
 - Pile : locale dockerisée (app + Prometheus + Grafana + Wazuh 4.14.5)
 - Méthode : scénarios d'attaque (`attacks/`) pour les vrais positifs, trafic
   réaliste (`tests/traffic.sh`) pour les faux positifs.
@@ -12,27 +12,47 @@
 | Règles SupportDesk actives | 21 (plage 100000-100999) |
 | Patterns d'attaque couverts | brute force, SQLi (body + query), IDOR + énumération, path traversal, SSRF, scan 404, outil d'attaque, rotation X-Forwarded-For, erreurs serveur |
 | Scénarios d'attaque validés | 4 (+ dry-run) |
-| **Taux de faux positifs mesuré** | **0,00 % (0 alerte / 200 requêtes légitimes)** |
+| **Taux de faux positifs mesuré** | **0,00 % (0 alerte / 509 requêtes légitimes sur 10 min)** |
+| Règles validées sur données d'entraînement | 20/20 (`tests/wazuh-rules.sh`) |
 | Dwell time (lancement → 1re alerte) | 1 à 2 s selon le scénario |
 
 ## 2. Protocole de mesure du taux de faux positifs
 
 - **Outil** : `curl`, piloté par `tests/traffic.sh` (séquentiel, 1 session à la fois).
-- **Volume** : 20 sessions × 10 actions = **200 requêtes** légitimes.
-- **Durée** : exécution « au plus vite » (~2 s) pour cette mesure ; le script
-  accepte `DURATION=<s>` pour étaler le trafic sur une fenêtre réaliste.
+- **Volume** : 30 sessions × 12 actions, soit **509 requêtes HTTP** légitimes
+  réellement émises (login, dashboard et logout inclus ; comptées par le nombre
+  de lignes ajoutées à `app.log`).
+- **Durée** : **10 minutes** (`DURATION=600`, mesurée : 607 s), soit ~0,8 req/s
+  réparties sur 30 sessions, sur une pile stable sans attaque en parallèle.
+  La fenêtre dépasse toutes les fenêtres de corrélation (30-60 s) des règles.
 - **Contenu** : connexions réussies, navigation tickets, recherches avec des
   termes normaux, consultations, KB, mises à jour de profil, logout. Aucun motif
   d'attaque, User-Agents de navigateurs réels.
 - **Comptage** : toute alerte SupportDesk produite pendant la fenêtre est, par
   construction, un faux positif (le trafic est bénin). Script : `tests/measure-fp.sh`.
 
-> Condition de validité (sujet étape 3) : le script de trafic est figé et
-> reproductible avant la mesure. Relancer sur une pile stable, sans attaque en
-> parallèle. Pour la fenêtre officielle, utiliser p. ex.
-> `SESSIONS=30 ACTIONS=12 DURATION=600 tests/measure-fp.sh` (≈ 360 req sur 10 min).
+> Condition de validité (sujet étape 3) : le script de trafic était figé et
+> reproductible avant la mesure (aucune modification de `tests/traffic.sh`
+> pendant la fenêtre). La dernière attaque (dry-run) s'est terminée plus de
+> 60 s avant le début, pour que les fenêtres de corrélation soient vides.
 
-**Résultat obtenu : 0 faux positif sur 200 requêtes → 0,00 %.**
+Commande exécutée le 2026-11-01 :
+
+```bash
+SESSIONS=30 ACTIONS=12 DURATION=600 tests/measure-fp.sh
+```
+
+```
+Requêtes légitimes émises      : 509 (lignes ajoutées à app.log)
+Alertes SupportDesk nouvelles  : 0  (toutes = faux positifs, trafic bénin)
+Taux de faux positifs          : 0.00 %  (0 / 509)
+```
+
+**Résultat obtenu : 0 faux positif sur 509 requêtes en 10 minutes → 0,00 %.**
+Aucune alerte, pas même informative (niveau 3), n'a été produite.
+
+Une mesure préliminaire plus courte (200 requêtes « au plus vite », ~2 s,
+2026-10-29) donnait déjà 0 %.
 
 ## 3. Classification vrai / faux positif par règle
 
@@ -67,7 +87,7 @@ légitime.
 
 ## 4. Faux positifs rencontrés et traitement
 
-Aucun faux positif observé sur la fenêtre de mesure (0/200). Points de
+Aucun faux positif observé sur la fenêtre de mesure (0/509 sur 10 min). Points de
 vigilance identifiés et déjà traités :
 
 1. **Règle outil (100510) écrasant les corrélations** — *corrigé.* Avant
@@ -93,5 +113,8 @@ vigilance identifiés et déjà traités :
 ./attacks/scenario-04-recon-ssrf.sh
 
 # Faux positifs (sur pile stable, sans attaque en parallèle)
-SESSIONS=20 ACTIONS=10 tests/measure-fp.sh
+SESSIONS=30 ACTIONS=12 DURATION=600 tests/measure-fp.sh
+
+# Règles rejouées sur les données d'entraînement (wazuh/tests/samples/)
+tests/wazuh-rules.sh
 ```

@@ -1,5 +1,9 @@
 ## Attack Plan -- Scénario 01 : Brute Force Authentification
 
+- Statut : validé par l'équipe le 2026-10-29
+- Scénario exécutable : `attacks/scenario-01-bruteforce.sh`
+- Runbook : `attacks/runbooks/runbook-01-bruteforce.md`
+
 ### Rules of engagement
 Attacks are limited to the local dockerized instance (`http://localhost:3000`).
 No third-party targets, no network scanning outside scope.

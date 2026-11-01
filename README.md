@@ -47,7 +47,7 @@ Détails et réglage permanent : CONTRACT.md, section 4.1.
 
 ```bash
 # 1. Variables d'environnement (puis remplir les secrets)
-cp .env.exemple .env
+cp .env.example .env
 
 # 2. Certificats Wazuh, une seule fois (ils ne sont pas versionnés)
 docker compose --profile certs run --rm wazuh-certs-generator
@@ -57,6 +57,9 @@ docker compose up -d --build
 
 # 4. Attendre que tout soit "healthy" (Wazuh met plusieurs minutes au premier démarrage)
 docker compose ps
+
+# 5. Importer le dashboard Wazuh « SupportDesk -- Détection » (une fois la pile prête)
+wazuh/dashboard/import.sh
 ```
 
 Pour repartir de zéro (logs, base Prometheus, données Wazuh) : `docker compose down -v`.
@@ -139,6 +142,14 @@ docker compose exec -it wazuh.manager /var/ossec/bin/wazuh-logtest
 # coller une ligne de app.log, vérifier le rule.id et le level en phase 3
 ```
 
+Rejouer automatiquement les données d'entraînement (`wazuh/tests/samples/` :
+authentification, attaques web, scan, énumération, erreurs, trafic normal) et
+vérifier que chaque règle attendue se déclenche :
+
+```bash
+tests/wazuh-rules.sh        # 20/20 vérifications, les 20 règles de détection couvertes
+```
+
 Après une modification des règles ou du décodeur : `docker compose restart wazuh.manager`.
 
 Vérification de bout en bout (application → manager → alerte) : CONTRACT.md, section 2.6.
@@ -176,8 +187,9 @@ Outils associés (hors suite) :
 | outil | commande | résultat de référence |
 |---|---|---|
 | Conformité des logs (section 9) | `tests/check_log_contract.sh --coverage` | vérifications 1-8 OK |
-| Trafic réaliste | `tests/traffic.sh` | 200 req légitimes |
-| Taux de faux positifs | `tests/measure-fp.sh` | **0,00 % (0/200)** |
+| Règles Wazuh sur données d'entraînement | `tests/wazuh-rules.sh` | 20/20 PASS |
+| Trafic réaliste | `SESSIONS=30 ACTIONS=12 DURATION=600 tests/traffic.sh` | 509 req légitimes sur 10 min |
+| Taux de faux positifs | `SESSIONS=30 ACTIONS=12 DURATION=600 tests/measure-fp.sh` | **0,00 % (0/509 sur 10 min)** |
 
 Détail de la qualification des alertes et du protocole de mesure :
 `docs/alert-qualification-report.md`.
@@ -188,7 +200,9 @@ Détail de la qualification des alertes et du protocole de mesure :
   « SupportDesk -- Observabilité » provisionnés automatiquement
   (`grafana/provisioning/`, `grafana/dashboards/`). Débit, erreurs, latence
   p50/p95/p99, tentatives d'authentification, événements par type et par niveau.
-- **Wazuh** (https://localhost) : filtres par sévérité, timeline, type
+- **Wazuh** (https://localhost) : dashboard « SupportDesk -- Détection »
+  versionné (`wazuh/dashboard/supportdesk-detection.ndjson`, importé par
+  `wazuh/dashboard/import.sh`) avec filtres par sévérité, timeline, type
   d'événement et source. Guide : `docs/wazuh-dashboard.md`.
 
 ## Structure du dépôt
@@ -197,7 +211,7 @@ Détail de la qualification des alertes et du protocole de mesure :
 .
 ├── CONTRACT.md                 # contrat technique de l'équipe
 ├── docker-compose.yml          # pile complète
-├── .env.exemple                # modèle de .env (le vrai .env n'est pas versionné)
+├── .env.example                # modèle de .env (le vrai .env n'est pas versionné)
 ├── supportdesk/                # application instrumentée
 │   ├── middleware/logger.js    # logs JSON + compteurs
 │   └── routes/metrics.js       # définition des métriques et /metrics
@@ -206,12 +220,15 @@ Détail de la qualification des alertes et du protocole de mesure :
 ├── wazuh/
 │   ├── config/                 # configuration manager, indexer, dashboard
 │   ├── decoders/
-│   └── rules/
+│   ├── rules/
+│   ├── dashboard/              # saved objects du dashboard Wazuh + import.sh
+│   └── tests/samples/          # données d'entraînement rejouées par tests/wazuh-rules.sh
 ├── attacks/                    # Attack Plans, runbooks, scénarios, dry-run
 ├── tests/
 │   ├── functional/endpoints.sh # test fonctionnel des endpoints critiques
 │   ├── non-functional/         # performance, sécurité, disponibilité
 │   ├── check_log_contract.sh   # conformité des logs au contrat
+│   ├── wazuh-rules.sh          # règles Wazuh rejouées sur les échantillons
 │   └── traffic.sh / measure-fp.sh
 └── docs/
     ├── log-schema.json         # JSON Schema d'une ligne de log

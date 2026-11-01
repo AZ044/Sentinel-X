@@ -4,6 +4,8 @@ node_modules/
 **/node_modules/
 supportdesk/logs/*.log
 *.log
+# Données d'entraînement Wazuh : versionnées malgré l'extension .log
+!wazuh/tests/samples/*.log
 
 # Certificats Wazuh (générés localement, contiennent des clés privées)
 wazuh/config/wazuh_indexer_ssl_certs/

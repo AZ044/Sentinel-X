@@ -3,7 +3,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 
 BASE_URL="${BASE_URL:-http://localhost:3000}"
-MANAGER="${MANAGER:-b-spe-322-nce-3-1-sentinelx-4-wazuh.manager-1}"
+MANAGER="${MANAGER:-$(docker compose ps -q wazuh.manager)}"
 fail=0
 pass() { printf '  PASS  %s\n' "$1"; }
 ko()   { printf '  FAIL  %s\n' "$1"; fail=$((fail + 1)); }

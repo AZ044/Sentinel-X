@@ -8,6 +8,34 @@ Toutes les alertes SupportDesk portent `rule.groups: supportdesk` et un
 `rule.id` dans la plage **100000-100999** (CONTRACT.md 7.1). Les champs du log
 applicatif sont sous `data.*` (ex. `data.event_type`, `data.source_ip`).
 
+## 0. Dashboard versionné (import en une commande)
+
+Le dashboard **« SupportDesk -- Détection »** est versionné sous forme de
+saved objects dans `wazuh/dashboard/supportdesk-detection.ndjson` :
+
+| objet | contenu |
+|---|---|
+| `supportdesk-filters` | contrôles interactifs : **sévérité** (`rule.level`, plage), **type d'événement** (`data.event_type`), **source** (`data.source_ip`), règle (`rule.id`) |
+| `supportdesk-timeline` | **timeline** des alertes, histogramme sur `timestamp` empilé par `rule.level` |
+| `supportdesk-severity` | répartition par sévérité |
+| `supportdesk-top-rules` | règles déclenchées (`rule.id`, niveau, description) |
+| `supportdesk-event-type` | alertes par `data.event_type` |
+| `supportdesk-sources` | top `data.source_ip` / `data.remote_addr` |
+| `supportdesk-mitre` | techniques MITRE ATT&CK observées |
+| `supportdesk-alerts` | recherche enregistrée : détail des alertes de niveau >= 5 |
+
+Tout le dashboard est restreint à `rule.groups:supportdesk`, fenêtre par défaut
+24 h, rafraîchissement automatique toutes les 10 s.
+
+```bash
+wazuh/dashboard/import.sh            # import (idempotent, écrase la version existante)
+wazuh/dashboard/import.sh --export   # ré-exporter après modification dans l'interface
+```
+
+Accès direct : `https://localhost/app/dashboards#/view/supportdesk-detection`.
+
+Les sections suivantes expliquent comment retrouver les mêmes filtres à la main.
+
 ## 1. Index et recherche
 
 Les alertes arrivent dans l'index `wazuh-alerts-*`. Depuis **Threat Hunting**
@@ -66,7 +94,7 @@ Créer un dashboard « SupportDesk -- Détection » avec, au minimum :
 ```bash
 # Rejouer la chaîne et regarder le fichier d'alertes grossir
 ./attacks/dry-run.sh
-docker exec b-spe-322-nce-3-1-sentinelx-4-wazuh.manager-1 \
+docker compose exec wazuh.manager \
   tail -n 5 /var/ossec/logs/alerts/alerts.json
 ```
 

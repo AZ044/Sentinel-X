@@ -74,7 +74,7 @@ Chaque échec produit une ligne JSON structurée conforme au contrat technique :
 
 ### 4.1 Vérification en direct sur le manager Wazuh
 ```bash
-docker exec b-spe-322-nce-3-1-sentinelx-4-wazuh.manager-1 tail -n 20 /var/ossec/logs/alerts/alerts.json | grep -E "100100|100110"
+docker compose exec wazuh.manager tail -n 20 /var/ossec/logs/alerts/alerts.json | grep -E "100100|100110"
 ```
 
 ### 4.2 Alerte unitaire (Échecs 1 à 4)

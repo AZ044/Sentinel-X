@@ -6,7 +6,7 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE_URL="${BASE_URL:-http://localhost:3000}"
 TARGET_BASE="${TARGET_BASE:-$BASE_URL}"
 WAZUH_MANAGER_CONTAINER="${WAZUH_MANAGER_CONTAINER:-$(docker ps --filter "name=wazuh.manager" --format "{{.Names}}" | head -n 1)}"
-MANAGER="${MANAGER:-${WAZUH_MANAGER_CONTAINER:-b-spe-322-nce-3-1-sentinelx-4-wazuh.manager-1}}"
+MANAGER="${MANAGER:-${WAZUH_MANAGER_CONTAINER:-$(docker compose -f "$LIB_DIR/../docker-compose.yml" ps -q wazuh.manager)}}"
 ALERTS_FILE="/var/ossec/logs/alerts/alerts.json"
 
 ADMIN_EMAIL="${ADMIN_EMAIL:-admin@supportdesk.local}"

@@ -14,11 +14,13 @@ Attendre que tout soit healthy (Wazuh : plusieurs minutes au premier démarrage)
 
 ```bash
 docker compose ps
+wazuh/dashboard/import.sh      # dashboard Wazuh « SupportDesk -- Détection »
 ```
 
 Ouvrir :
 - Grafana : http://localhost:3001 → dashboard « SupportDesk -- Observabilité ».
-- Wazuh : https://localhost → Threat Hunting, requête `rule.groups:supportdesk`.
+- Wazuh : https://localhost/app/dashboards#/view/supportdesk-detection
+  (filtres sévérité / type d'événement / source en haut, timeline juste dessous).
 
 ## 1. Le contexte (1 min)
 
@@ -56,7 +58,9 @@ rotation de X-Forwarded-For détectée via `remote_addr`).
 tests/measure-fp.sh
 ```
 
-Résultat : 0 faux positif sur 200 requêtes légitimes (0,00 %). Expliquer le
+En démo, la version courte (~2 s) suffit. Mesure officielle (10 min,
+`SESSIONS=30 ACTIONS=12 DURATION=600`) : 0 faux positif sur 509 requêtes
+légitimes (0,00 %). Expliquer le
 protocole (trafic réaliste figé, toute alerte = faux positif par construction)
 et renvoyer à `docs/alert-qualification-report.md`.
 
@@ -69,6 +73,7 @@ tests/functional/endpoints.sh            # 12/12 assertions, couverture event_ty
 tests/non-functional/performance.sh      # ~2000 req/s, 0 échec, p95 ~17 ms
 tests/non-functional/security.sh         # secrets masqués, /metrics propre...
 tests/non-functional/availability.sh     # services healthy (--restart pour la reprise)
+tests/wazuh-rules.sh                     # 20/20 : règles rejouées sur les données d'entraînement
 ```
 
 ## 6. Conclusion (1 min)

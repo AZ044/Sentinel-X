@@ -2,7 +2,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-MANAGER="${MANAGER:-b-spe-322-nce-3-1-sentinelx-4-wazuh.manager-1}"
+MANAGER="${MANAGER:-$(docker compose ps -q wazuh.manager)}"
 ALERTS_FILE="/var/ossec/logs/alerts/alerts.json"
 SESSIONS="${SESSIONS:-20}"; ACTIONS="${ACTIONS:-10}"; DURATION="${DURATION:-0}"
 
@@ -16,12 +16,18 @@ detail_tail() {
     "grep -oE '\"id\":\"100[0-9]{3}\"' $ALERTS_FILE 2>/dev/null | tail -n $1 | sort | uniq -c"
 }
 
+log_lines() {
+  docker compose exec -T supportdesk sh -c "wc -l < /var/log/supportdesk/app.log" | tr -dc '0-9'
+}
+
 before="$(count_sd)"; before="${before:-0}"
+lines_before="$(log_lines)"; lines_before="${lines_before:-0}"
 echo "Alertes SupportDesk avant mesure : $before"
 echo
 
 SESSIONS="$SESSIONS" ACTIONS="$ACTIONS" DURATION="$DURATION" tests/traffic.sh
-total=$((SESSIONS * ACTIONS))
+lines_after="$(log_lines)"; lines_after="${lines_after:-0}"
+total=$((lines_after - lines_before))
 
 echo
 echo "Attente de la propagation des alertes (15 s)..."
@@ -33,7 +39,7 @@ fp=$((after - before))
 
 echo
 echo "================ RÉSULTAT ================"
-echo "Requêtes légitimes émises      : $total (approximation : $SESSIONS × $ACTIONS actions)"
+echo "Requêtes légitimes émises      : $total (lignes ajoutées à app.log)"
 echo "Alertes SupportDesk nouvelles  : $fp  (toutes = faux positifs, trafic bénin)"
 if [ "$total" -gt 0 ]; then
   rate="$(awk -v fp="$fp" -v t="$total" 'BEGIN{printf "%.2f", (fp*100.0)/t}')"

@@ -321,7 +321,7 @@ Une fois les trois tags testés ensemble, **on ne les change plus** jusqu'à la 
 ### 4.3 Structure du dépôt
 
 ```
-.
+
 ├── CONTRACT.md
 ├── docker-compose.yml          # pile complète (app + Prometheus + Grafana + Wazuh)
 ├── .env.example                # versionné, valeurs factices
